@@ -15,7 +15,7 @@
 
 ## 接入
 
-`sdk/log` 为 Go 1.19 兼容的独立 SDK。四个服务使用 `watchtower.local/sdk` 和本地 replace。修改 SDK 后执行 `./sync-sdk.sh`，将源码同步到同级 InterviewAgent 与 ZTimer 各模块的 third_party/watchtower，再重新构建服务。发布路径尚未确定。
+`sdk/log` 为 Go 1.19 兼容的独立 SDK。仅 InterviewAgent 后端与 ZTimer 定时服务使用 `watchtower.local/sdk` 和本地 replace。修改 SDK 后执行 `./sync-sdk.sh`，将源码同步到同级 InterviewAgent 与 ZTimer 的 xtimer 模块的 third_party/watchtower，再重新构建服务。发布路径尚未确定。
 
 ```go
 import wt "watchtower.local/sdk/log"
@@ -38,8 +38,8 @@ wt.FromContext(ctx).Debugf("已处理 %d 道题", count)
 | WATCHTOWER_LEVEL | INFO | SDK 上报等级，可设 DEBUG、INFO、WARN、ERROR、OFF |
 | WATCHTOWER_LOCAL_LEVEL | OFF | SDK 本地 stderr 等级，独立于原项目日志配置 |
 
-- 目前覆盖 HTTP、Kratos gRPC 入口、已接入的 Agent 及业务函数、模型调用、Redis、部分 MySQL 操作、网关转发和任务回调。未埋点的函数不会自动出现。已支持部分 HTTP 上下文传递，尚未覆盖所有跨进程链路。
-- 兼容导入 /tmp/interview-backend.log、/tmp/interview-frontend.log 和 ~/ZTimer/logs 下三个服务的日志。每两秒检查新增内容。无时间戳的行沿用上一条时间，首条使用文件修改时间。按 30 天滚动保留。SDK 只采集新写入的埋点，历史文本不会反推调用次数。
+- 目前覆盖 HTTP、Kratos gRPC 入口、已接入的 Agent 及业务函数、模型调用、Redis、部分 MySQL 操作和任务回调。未埋点的函数不会自动出现。已支持部分 HTTP 上下文传递，尚未覆盖所有跨进程链路。
+- 兼容导入 /tmp/interview-backend.log、/tmp/interview-frontend.log 和 ~/ZTimer/logs/xtimer.log。网关与用户服务不采集、不展示，之前已入库的数据按原保留期自动过期。每两秒检查新增内容。无时间戳的行沿用上一条时间，首条使用文件修改时间。按 30 天滚动保留。SDK 只采集新写入的埋点，历史文本不会反推调用次数。
 - 常见密码、令牌和连接串匹配后隐藏整行，业务侧仍应避免记录简历、密钥和请求正文。平台默认只供当前本地环境使用。
 - SDK 默认普通队列 32768 项，错误优先队列 256 项，另设字节限制。每批至多 256 条或等待 200 毫秒。发送失败重试一次，连续失败短暂降级。超载或断网可能丢失，Dropped() 可读取丢弃数，退出最多等两秒。无磁盘补传。
 - 两个项目同时启动前注意 MinIO 和 xtimer 都使用主机 9001 端口。当前未修改任何业务端口。

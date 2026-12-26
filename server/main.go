@@ -15,7 +15,7 @@ import (
 )
 
 var db *sql.DB
-var projects = map[string][]string{"InterviewAgent": {"backend", "frontend"}, "ZTimer": {"gateway", "user", "xtimer"}}
+var projects = map[string][]string{"InterviewAgent": {"backend", "frontend"}, "ZTimer": {"xtimer"}}
 
 func valid(p, s string) bool {
 	for _, v := range projects[p] {
@@ -104,7 +104,7 @@ func rules(project string) []Rule {
 	defer rows.Close()
 	for rows.Next() {
 		var x Rule
-		if rows.Scan(&x.Project, &x.Service, &x.Name, &x.Code) == nil {
+		if rows.Scan(&x.Project, &x.Service, &x.Name, &x.Code) == nil && valid(x.Project, x.Service) {
 			a = append(a, x)
 		}
 	}

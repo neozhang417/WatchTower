@@ -15,7 +15,7 @@
 - [x] SDK 日志分级、Debugf、结构化字段、上下文关联、本地与平台独立级别 — 约 1 分钟
 - [x] 有界队列、批量异步发送、限次重试、降级、丢弃计数、退出刷新 — 约 2 分钟
 - [x] 后端批量接收、持久化、脱敏、保留期限与分页检索 — 约 3 分钟
-- [x] 接入 InterviewAgent 后端和 ZTimer 的 gateway、user、xtimer — 约 3 分钟
+- [x] 接入 InterviewAgent 后端和 ZTimer 的 xtimer 定时服务 — 约 3 分钟
 - [x] 日志页支持实时跟随，按用户 ID、Agent、任务 ID 和 Trace ID 等上下文字段组合检索 — 约 1 分钟
 - [x] 对比 slog 压测吞吐、分配、丢失量及断网时业务 P99 — 约 2 分钟
 

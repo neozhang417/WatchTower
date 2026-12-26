@@ -90,7 +90,15 @@ func query(w http.ResponseWriter, r *http.Request) {
 	for _, x := range rr {
 		ignored[x] = true
 	}
-	where := "project=? AND kind=? AND at>=? AND at<?"
+	scope := "project=? AND kind=?"
+	if p == "ZTimer" {
+		if k == "resource" {
+			scope += " AND service IN ('xtimer','WSL')"
+		} else {
+			scope += " AND service='xtimer'"
+		}
+	}
+	where := scope + " AND at>=? AND at<?"
 	args := []any{p, k, lo, hi}
 	for _, col := range []string{"service", "name", "level", "agent", "func", "user", "task", "resource", "code", "trace", "span", "parent"} {
 		if v := q.Get(col); v != "" {
@@ -112,7 +120,7 @@ func query(w http.ResponseWriter, r *http.Request) {
 		where += " AND failed=1"
 	}
 	var latest int64
-	db.QueryRowContext(r.Context(), "SELECT coalesce(max(at),0) FROM events WHERE project=? AND kind=?", p, k).Scan(&latest)
+	db.QueryRowContext(r.Context(), "SELECT coalesce(max(at),0) FROM events WHERE "+scope, p, k).Scan(&latest)
 	page := num(q.Get("page"))
 	if page < 0 || page > 1000000 {
 		page = 0
