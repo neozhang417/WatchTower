@@ -94,7 +94,16 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid batch", 400)
 		return
 	}
-	for _, e := range es {
+	for i := range es {
+		e := &es[i]
+		if len(e.Extra.Payload) > 0 {
+			data, err := wt.CleanPayload(e.Extra.Payload)
+			if err != nil {
+				http.Error(w, "invalid payload", 400)
+				return
+			}
+			e.Extra.Payload = data
+		}
 		if !valid(e.Project, e.Service) || e.At <= 0 || e.At > 253402300799999 || !allowed[e.Kind] ||
 			(e.Kind == "log" && !validLevel(e.Level)) || !e.ValidFields() {
 			http.Error(w, "unknown source", 400)
@@ -174,6 +183,19 @@ func rule(w http.ResponseWriter, r *http.Request) {
 }
 func routes() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {
+		services, ok := projects[r.URL.Query().Get("project")]
+		if !ok {
+			http.Error(w, "unknown project", 400)
+			return
+		}
+		reply(w, services)
+	})
+	debug := &debugStore{}
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		m.HandleFunc(method+" /api/debug", debug.serve)
+	}
+	m.HandleFunc("GET /api/traces", traces)
 	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		names := make([]string, 0, len(projects))
 		for p := range projects {

@@ -1,6 +1,6 @@
 # 望塔 Watchtower
 
-Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监控，可切换主调、资源、业务监控和日志管理。项目列表中的 InterviewAgent、ZTimer 是允许的上报标识。望塔不会启动业务应用、读取业务日志或扫描其他进程。未接入时相应业务数据可能为空。WatchTower 项目中的 server 表示望塔自身。
+Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监控，可切换主调、资源、业务监控、日志管理和 Agent 调试。项目列表中的 InterviewAgent、ZTimer 是允许的上报标识。望塔不会启动业务应用、读取业务日志或扫描其他进程。未接入时相应业务数据可能为空。WatchTower 项目中的 server 表示望塔自身。
 
 ## 监控与筛选
 
@@ -9,6 +9,28 @@ Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监�
 - 添加筛选中的「监控点」接受逗号分隔的多个事件名，最多 64 个。配合分组及保存视图可管理多个监控项。自定义字段使用 region=east 形式筛选，选择按自定义字段分组后输入 region。SDK 通过 Fields.Extra 传入 Extra{Tags: map[string]string{"region":"east"}, Timeout:true, Retries:2}。字段名以 ASCII 字母或下划线开头，其余可含数字，最长 48 字符，每条最多 16 项，每值最多 512 字节。使用 Metric(ctx, name, value) 上报自定义指标。不同量纲的指标应按名称分别查看。
 - 资源页每 5 秒采集 WSL 共享主机与望塔自身进程的 CPU 和内存，业务进程需另行上报 resource 事件。资源 ID 可用作实例或 PID。主机 CPU 以全机为 100%，进程以单逻辑核为 100%。
 - 可在启动前指定 WT_EXTRA_PROJECTS='{"Demo":["api","worker"]}' 增加项目及服务。已有库启动时会补充可空的 extra JSON 列。无须重建数据库。
+
+## Agent 调试
+
+选择项目后打开「Agent 调试」。可以按用户、Agent、函数查找最近 50 条匹配链路，或直接输入 Trace ID。列表筛选用于定位链路，进入调用树后按项目、时间和 Trace ID 查询所有节点。日志或调用明细里的「调用树」会定位到相应 Span。选中节点后可只看输入、中间结果、输出或普通日志。快照是日志事件，不增加调用量，记录顺序按时间和入库 ID。
+
+在「动态 DEBUG」选择服务和时长，至少指定用户 ID、Agent、函数之一。条件精确匹配，同一规则内取交集，多条规则取并集。可以手动停止。规则最多持续 60 分钟，仅存于望塔进程内，重启失效。Init 默认每 3 秒同步一次，WATCHTOWER_DYNAMIC_DEBUG=off 可关闭。直接 New 时设置 Config.DynamicDebug 为 true。同步成功后的临时授权最多延续 9 秒，无法覆盖 OFF，不会改变本地输出级别。已全量启用 DEBUG 时，停止临时规则不会关闭原有 DEBUG。
+
+以下示例在 SDK 已初始化后执行。只有显式记录的值才会显示。不要传入真实简历、密钥、模型原始上下文或其他敏感内容。
+
+```go
+ctx, finish := wt.Start(ctx, "agent", "Planner")
+defer finish(nil)
+logger := wt.FromContext(ctx)
+if logger.DebugEnabled() {
+    _ = logger.Input(map[string]any{"top_k": 3})
+    _ = logger.Step("候选排名", []map[string]any{{"doc_id":"demo-1","score":0.91}})
+    _ = logger.Output(map[string]any{"hit_count":1})
+}
+_ = logger.Structured("INFO", "检索结束", map[string]any{"stats":map[string]int{"hits":1}})
+```
+
+Input、Step、Output 使用 DEBUG。Structured 支持四档级别。日志关键词会同时查正文和 JSON。SDK 与服务端递归检查常见敏感键和值；未标注的敏感原文无法可靠识别。单条 JSON 最多 64 KiB，最大嵌套深度 32，超限或编码失败返回 ErrPayload。大整数标识建议用字符串，避免浏览器精度损失。默认沿用日志的 30 天保留和可选磁盘缓存策略。单条链路最多展示前 1000 条事件，正文和 JSON 合计最多 8 MiB。父节点缺失或仅收到日志时会标注。没有真实业务接入时可以运行以下隔离测试验证。
 
 ## 独立测试
 
@@ -24,7 +46,7 @@ Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监�
 
 - 百万条隔离测试使用 `WT_MYSQL_TMPFS=2g WT_MILLION=1 ./scripts/test-standalone.sh -run TestMillionLogs`，需留足 WSL 内存。测试直接生成 MySQL 样本，检查首尾页及排序。固定区间最多复用 64 份日志聚合结果，日志入库或定时清理会使缓存失效。深分页优先从近端查 ID，再取明细。
 - 集成测试检查并发入库、记录唯一性、重试去重、时间边界、同毫秒分页、组合查询、无效请求和敏感字段处理。
-- 浏览器测试检查五个页面、项目切换、下钻、批量规则、空状态、自动刷新、检索方式、级别、关键词、详情、Trace ID、保存视图、错误码和自定义日期。
+- 浏览器测试检查六个页面、项目切换、下钻、批量规则、空状态、自动刷新、检索方式、级别、关键词、详情、Trace ID、保存视图、错误码和自定义日期。
 - 额外压测可运行 `WT_LOAD=1 go test ./sdk/log -run 'TestBurst|TestRequestLatency' -bench Disabled -benchmem -count=1 -v`。TestBurst 测单次日志调用，TestRequestLatency 测本地模拟处理函数（16 路并发、每组 8000 次请求、每请求 3 条日志）。接收端只读取数据，不写 MySQL。slog 对照只写 io.Discard。
 
 ## 日常运行

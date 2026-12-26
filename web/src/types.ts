@@ -18,7 +18,10 @@ export type Rule = {
   Code: string;
 };
 export type Row = Rule & {
+  Kind: string;
   Extra?: {
+    Payload?: unknown;
+    Phase?: string;
     Tags?: Record<string, string>;
     Retries?: number;
     Timeout?: boolean;

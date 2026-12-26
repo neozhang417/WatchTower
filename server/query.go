@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"encoding/json"
 	"math"
 	"net/http"
 	"sort"
@@ -139,8 +138,8 @@ func query(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if v := q.Get("q"); v != "" {
-		where += " AND instr(lower(message),lower(?))>0"
-		args = append(args, v)
+		where += " AND (instr(lower(message),lower(?))>0 OR instr(lower(JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Payload'))),lower(?))>0)"
+		args = append(args, v, v)
 	}
 	for _, v := range strings.Split(q.Get("exclude"), ",") {
 		if v != "" {
@@ -238,14 +237,9 @@ func query(w http.ResponseWriter, r *http.Request) {
 	}
 	defer res.Close()
 	for res.Next() {
-		var e Row
-		var extra []byte
-		if err := res.Scan(&e.ID, &e.Project, &e.Service, &e.Kind, &e.At, &e.Name, &e.Level, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code, &e.Value, &e.Failed, &extra); err != nil {
+		e, err := scanEvent(res)
+		if err != nil {
 			http.Error(w, "decode failed", 500)
-			return
-		}
-		if len(extra) > 0 && json.Unmarshal(extra, &e.Extra) != nil {
-			http.Error(w, "invalid extra", 500)
 			return
 		}
 		e.Ignored = e.Failed && ignored[Rule{p, e.Service, e.Name, e.Code}]

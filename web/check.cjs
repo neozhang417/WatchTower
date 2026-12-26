@@ -32,12 +32,12 @@ const assert = require("node:assert/strict");
       User: "local-test",
       Level: "INFO",
     };
-    async function send(es) {
+    async function send(es, start = now) {
       const r = await fetch(origin + "/api/ingest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
-          es.map((e, i) => ({ ...base, At: now + i, ...e })),
+          es.map((e, i) => ({ ...base, At: start + i, ...e })),
         ),
       });
       assert.equal(r.status, 204);
@@ -203,9 +203,77 @@ const assert = require("node:assert/strict");
     assert.equal(await label("日志级别").inputValue(), "ERROR");
     await btn("← 返回").click();
     await matches("late arrival");
+    await send(
+      [
+        {
+          Kind: "agent",
+          Trace: "demo-agent",
+          Span: "root",
+          Name: "AgentRoot",
+          Value: 12,
+        },
+        {
+          Kind: "function",
+          Trace: "demo-agent",
+          Span: "leaf",
+          Parent: "root",
+          Name: "RankDocs",
+          Value: 5,
+        },
+        ...["input", "step", "output"].map((Phase, i) => ({
+          Trace: "demo-agent",
+          Span: "leaf",
+          Parent: "root",
+          Level: "DEBUG",
+          Message: "snapshot " + i,
+          Extra: {
+            Phase,
+            Payload: {
+              hits: [{ id: "doc-" + i, password: "private-fixture" }],
+            },
+          },
+        })),
+      ],
+      Date.now() - 100,
+    );
+    await btn("刷新").click();
+    await label("关键词").fill("doc-1");
+    await label("关键词").press("Enter");
+    await matches("snapshot 1");
+    await btn("详情").click();
+    await p.locator("pre.payload").waitFor();
+    assert.ok(
+      !(await p.locator("pre.payload").innerText()).includes("private-fixture"),
+    );
+    await btn("调用树").click();
+    const nodes = p.locator(".trace-node");
+    await nodes.first().waitFor();
+    assert.equal(await nodes.count(), 2);
+    assert.match(await nodes.first().innerText(), /AgentRoot/);
+    assert.equal(await nodes.last().getAttribute("aria-pressed"), "true");
+    await label("节点记录类型").selectOption("step");
+    assert.equal(await p.locator(".node-detail pre.payload").count(), 1);
+    await label("节点记录类型").selectOption("");
+    assert.equal(await p.locator(".node-detail pre.payload").count(), 3);
+    assert.match(await p.locator(".node-detail").innerText(), /中间结果/);
+    assert.ok(
+      !(await p.locator(".node-detail").innerText()).includes(
+        "private-fixture",
+      ),
+    );
+    await p.locator(".debug-rules summary").click();
+    await label("调试用户 ID").fill("test-user");
+    await btn("开启 DEBUG").click();
+    await btn("停止调试").click();
+    await p.getByText("动态 DEBUG · 0 条生效规则").waitFor();
+    await btn("链路列表").click();
+    await btn("demo-agent").click();
+    await nodes.first().waitFor();
+    await btn("← 返回").click();
+    await matches("snapshot 1");
     assert.deepEqual(errors, []);
     console.log(
-      "Browser OK: five tabs, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
+      "Browser OK: six tabs, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
     );
   } finally {
     await browser.close();

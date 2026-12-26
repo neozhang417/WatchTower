@@ -16,6 +16,8 @@ import (
 )
 
 type Extra struct {
+	Payload json.RawMessage   `json:",omitempty"`
+	Phase   string            `json:",omitempty"`
 	Timeout bool              `json:",omitempty"`
 	Retries int               `json:",omitempty"`
 	Tags    map[string]string `json:",omitempty"`
@@ -32,6 +34,7 @@ type Event struct {
 	Failed                                       bool
 }
 type Config struct {
+	DynamicDebug bool
 	// Optional private per-instance directory. A zero limit defaults to 64 MiB.
 	SpoolDir   string
 	SpoolBytes int64
@@ -41,6 +44,7 @@ type Config struct {
 	Capacity                                      int
 }
 type Client struct {
+	debug                 atomic.Pointer[[]DebugRule]
 	pending               atomic.Int64
 	cfg                   Config
 	remoteRank, localRank int
@@ -58,7 +62,7 @@ type Client struct {
 var global atomic.Pointer[Client]
 
 func Init(project, service string) func() {
-	c := New(Config{SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
+	c := New(Config{DynamicDebug: os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off", SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
 	global.Store(c)
 	return func() { global.CompareAndSwap(c, nil); c.Close() }
 }
@@ -86,6 +90,9 @@ func New(cfg Config) *Client {
 			}
 		}
 	}()
+	if cfg.DynamicDebug && cfg.Endpoint != "off" && c.remoteRank > 0 && c.remoteRank < 9 {
+		go c.pollDebug()
+	}
 	go c.loop()
 	return c
 }
@@ -141,8 +148,7 @@ func (l Logger) Write(level, format string, args ...any) {
 	if level != "DEBUG" && level != "INFO" && level != "WARN" && level != "ERROR" {
 		return
 	}
-	r := rank(level)
-	remote, local := r >= l.c.remoteRank && l.c.cfg.Endpoint != "off", r >= l.c.localRank
+	remote, local := l.enabled(level)
 	if !remote && !local {
 		return
 	}
@@ -218,7 +224,7 @@ func (e Code) Error() string { return string(e) }
 var pool = sync.Pool{New: func() any { return new(Event) }}
 
 func size(e *Event) int64 {
-	n := 0
+	n := len(e.Extra.Payload) + len(e.Extra.Phase)
 	for k, v := range e.Extra.Tags {
 		n += len(k) + len(v) + 8
 	}
@@ -230,6 +236,17 @@ func (c *Client) release(e *Event) {
 	pool.Put(e)
 }
 func (c *Client) enqueue(e Event) {
+	if len(e.Extra.Payload) > 0 {
+		data, err := CleanPayload(e.Extra.Payload)
+		if err != nil {
+			c.dropped.Add(1)
+			return
+		}
+		e.Extra.Payload = data
+	}
+	c.enqueueClean(e)
+}
+func (c *Client) enqueueClean(e Event) {
 	if c.cfg.Endpoint == "off" || (c.cfg.LogsOnly && e.Kind != "log") {
 		return
 	}

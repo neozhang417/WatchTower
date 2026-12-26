@@ -35,6 +35,9 @@ func (e *Event) Redact() {
 
 // ValidFields enforces the byte limits shared by sender and receiver.
 func (e *Event) ValidFields() bool {
+	if e.Extra.Phase != "" && e.Extra.Phase != "input" && e.Extra.Phase != "step" && e.Extra.Phase != "output" {
+		return false
+	}
 	if e.Extra.Retries < 0 || e.Extra.Retries > 1000000 || len(e.Extra.Tags) > 16 {
 		return false
 	}
