@@ -2,7 +2,7 @@
 # Local SDK snapshots keep existing service Docker build contexts self-contained.
 set -eu
 cd "$(dirname "$0")"
-for dir in ../interview_agent ../ZTimer/xtimer-go/xtimer-go-main-3; do
+for dir in ../interview_agent; do
   dest="$dir/third_party/watchtower"
   mkdir -p "$dest/log"
   cp sdk/go.mod "$dest/"

@@ -90,14 +90,7 @@ func query(w http.ResponseWriter, r *http.Request) {
 	for _, x := range rr {
 		ignored[x] = true
 	}
-	scope := "project=? AND kind=?"
-	if p == "ZTimer" {
-		if k == "resource" {
-			scope += " AND service IN ('xtimer','WSL')"
-		} else {
-			scope += " AND service='xtimer'"
-		}
-	}
+	scope := "project=? AND kind=? AND service='rag'"
 	where := scope + " AND at>=? AND at<?"
 	args := []any{p, k, lo, hi}
 	for _, col := range []string{"service", "name", "level", "agent", "func", "user", "task", "resource", "code", "trace", "span", "parent"} {

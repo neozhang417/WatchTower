@@ -37,7 +37,7 @@ func TestMySQLBurst(t *testing.T) {
 	}
 	srv := httptest.NewServer(routes())
 	defer srv.Close()
-	c := wt.New(wt.Config{Endpoint: srv.URL, Project: "ZTimer", Service: "xtimer"})
+	c := wt.New(wt.Config{Endpoint: srv.URL, Project: "InterviewAgent", Service: "rag"})
 	logger := c.FromContext(context.Background())
 	var wg sync.WaitGroup
 	start := time.Now()

@@ -5,13 +5,7 @@ import type { Rule, Stats, Result, Row } from "./types";
 import Trend from "./Trend";
 import "./style.css";
 
-const tabs: Record<string, string> = {
-  in: "被调监控",
-  out: "主调监控",
-  resource: "资源监控",
-  metric: "业务监控",
-  log: "日志",
-};
+const tabs: Record<string, string> = { log: "RAG 检索日志" };
 const labels: Record<string, string> = {
   name: "接口 / 操作",
   service: "服务",
@@ -41,7 +35,7 @@ const when = () => Date.now();
 function App() {
   const [projects, setProjects] = useState<string[]>([]);
   const [project, choose] = useState("");
-  const [view, setView] = useState<View>(initial("in"));
+  const [view, setView] = useState<View>(initial("log"));
   const { tab, kind, group, filters: f } = view;
   const log = tab === "log",
     resource = tab === "resource",
@@ -61,7 +55,7 @@ function App() {
   const [hover, focus] = useState(-1),
     [back, setBack] = useState<{ view: View; page: number }[]>([]);
   const [saved, save] = useState<Record<string, Record<string, View>>>(() =>
-    JSON.parse(localStorage.getItem("wt.views") || "{}"),
+    JSON.parse(localStorage.getItem("wt.rag.views") || "{}"),
   );
   const [showRules, toggle] = useState(false);
   const fixed = range === "custom";
@@ -120,7 +114,7 @@ function App() {
     const next = { ...saved, [project]: { ...saved[project], [name]: view } };
     if (remove) delete next[project][name];
     save(next);
-    localStorage.setItem("wt.views", JSON.stringify(next));
+    localStorage.setItem("wt.rag.views", JSON.stringify(next));
   }
   async function rule(x: Rule, del = false) {
     const body = {
@@ -189,21 +183,23 @@ function App() {
       });
     return () => ctl.abort();
   }, [project, view, clock, range, start, end, page]);
-  const dims = resource
-    ? ["service", "resource"]
-    : [
-        "name",
-        "service",
-        "agent",
-        "func",
-        "user",
-        "resource",
-        "task",
-        "code",
-        "trace",
-        "span",
-        "parent",
-      ];
+  const dims = log
+    ? ["func", "user", "trace", "code"]
+    : resource
+      ? ["service", "resource"]
+      : [
+          "name",
+          "service",
+          "agent",
+          "func",
+          "user",
+          "resource",
+          "task",
+          "code",
+          "trace",
+          "span",
+          "parent",
+        ];
   const extra = [
     ...dims.filter(
       (x) =>
@@ -356,18 +352,32 @@ function App() {
                 <option value="function">函数调用</option>
               </select>
             )}
-            <select
-              aria-label="服务"
-              value={f.service || ""}
-              onChange={(e) => filter("service", e.target.value)}
-            >
-              {!resource && <option value="">全部服务</option>}
-              {services.map((s) => (
-                <option value={s} key={s}>
-                  {s === "WSL" ? "WSL 共享主机" : s}
-                </option>
-              ))}
-            </select>
+            {log ? (
+              <select
+                aria-label="检索方式"
+                value={f.func || ""}
+                onChange={(e) => filter("func", e.target.value)}
+              >
+                <option value="">全部检索方式</option>
+                <option value="BM25.Retrieve">BM25 关键词检索</option>
+                <option value="Milvus.RetrieveByUser">Milvus 用户检索</option>
+                <option value="Milvus.Retrieve">Milvus 向量检索</option>
+                <option value="RRF.Retrieve">RRF 融合</option>
+              </select>
+            ) : (
+              <select
+                aria-label="服务"
+                value={f.service || ""}
+                onChange={(e) => filter("service", e.target.value)}
+              >
+                {!resource && <option value="">全部服务</option>}
+                {services.map((s) => (
+                  <option value={s} key={s}>
+                    {s === "WSL" ? "WSL 共享主机" : s}
+                  </option>
+                ))}
+              </select>
+            )}
             {log && (
               <select
                 aria-label="日志级别"
@@ -395,9 +405,7 @@ function App() {
                 onChange={(e) => filter("name", e.target.value)}
               >
                 <option value="">全部指标</option>
-                <option>
-                  {project === "ZTimer" ? "任务调度延迟" : "首字响应时间"}
-                </option>
+                <option>{"首字响应时间"}</option>
               </select>
             )}
             {log && (
@@ -492,7 +500,7 @@ function App() {
             {Object.entries(f)
               .filter(
                 ([k]) =>
-                  !["service", "level"].includes(k) &&
+                  !["service", "level", "func"].includes(k) &&
                   !(k === "name" && (resource || metric)),
               )
               .map(([k, v]) => (

@@ -15,7 +15,7 @@ import (
 )
 
 var db *sql.DB
-var projects = map[string][]string{"InterviewAgent": {"backend", "frontend"}, "ZTimer": {"xtimer"}}
+var projects = map[string][]string{"InterviewAgent": {"rag"}}
 
 func valid(p, s string) bool {
 	for _, v := range projects[p] {
@@ -91,7 +91,7 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-var allowed = map[string]bool{"in": true, "out": true, "log": true, "metric": true, "function": true, "agent": true, "resource": true}
+var allowed = map[string]bool{"log": true}
 
 type Rule struct{ Project, Service, Name, Code string }
 
@@ -128,10 +128,9 @@ func rule(w http.ResponseWriter, r *http.Request) {
 }
 func routes() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) { reply(w, []string{"InterviewAgent", "ZTimer"}) })
+	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) { reply(w, []string{"InterviewAgent"}) })
 	m.HandleFunc("POST /api/ingest", ingest)
-	m.HandleFunc("POST /api/rules", rule)
-	m.HandleFunc("DELETE /api/rules", rule)
+
 	m.HandleFunc("GET /api/query", query)
 	m.Handle("/", http.FileServer(http.Dir("web/dist")))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -160,8 +159,7 @@ func main() {
 			time.Sleep(time.Hour)
 		}
 	}()
-	go collect()
-	go sample()
+
 	addr := "127.0.0.1:8787"
 	if os.Getenv("WT_PORT") == "8788" {
 		addr = "127.0.0.1:8788"
