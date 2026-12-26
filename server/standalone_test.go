@@ -45,7 +45,7 @@ func isolatedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, table := range []string{"events", "batches"} {
+	for _, table := range []string{"events", "batches", "rules"} {
 		if _, err := db.Exec("TRUNCATE TABLE watchtower_test." + table); err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +117,7 @@ func TestLogQuery(t *testing.T) {
 			t.Errorf("%s: %d", q, n)
 		}
 	}
-	for _, bad := range []struct{ project, service, kind string }{{"ZTimer", "xtimer", "log"}, {"InterviewAgent", "backend", "log"}, {"InterviewAgent", "rag", "out"}} {
+	for _, bad := range []struct{ project, service, kind string }{{"ZTimer", "gateway", "log"}, {"InterviewAgent", "unknown", "log"}, {"InterviewAgent", "rag", "unknown"}} {
 		invalid := a
 		invalid.Project = bad.project
 		invalid.Service = bad.service
@@ -288,6 +288,7 @@ func TestLocalRequestTrace(t *testing.T) {
 	isolatedStore(t)
 	srv := httptest.NewServer(routes())
 	defer srv.Close()
+	t.Setenv("WATCHTOWER_LOGS_ONLY", "1")
 	t.Setenv("WATCHTOWER_URL", srv.URL)
 	t.Setenv("WATCHTOWER_LEVEL", "INFO")
 	t.Setenv("WATCHTOWER_LOCAL_LEVEL", "OFF")

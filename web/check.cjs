@@ -49,7 +49,71 @@ const assert = require("node:assert/strict");
     await p.locator(".empty").waitFor();
     assert.deepEqual(await label("项目").locator("option").allTextContents(), [
       "InterviewAgent",
+      "WatchTower",
+      "ZTimer",
     ]);
+    await send([
+      {
+        Kind: "in",
+        Name: "/local",
+        Value: 12,
+        Trace: "failure",
+        Failed: true,
+        Code: "TIMEOUT",
+        Extra: { Timeout: true, Retries: 2, Tags: { region: "east" } },
+      },
+      { Kind: "in", Name: "/local", Value: 6 },
+      { Kind: "agent", Name: "Planner", Span: "ag", Trace: "agent-demo" },
+      { Kind: "function", Name: "lookup", Parent: "ag", Trace: "agent-demo" },
+      { Kind: "out", Name: "vector.lookup", Value: 20 },
+      { Kind: "metric", Name: "检索命中数", Value: 7 },
+      { Kind: "resource", Name: "CPU (%)", Value: 11, Resource: "demo" },
+      {
+        Kind: "in",
+        Name: "other-project",
+        Project: "ZTimer",
+        Service: "xtimer",
+      },
+    ]);
+    await btn("刷新").click();
+    await matches("/local");
+    assert.equal(await p.locator(".events tbody tr").count(), 2);
+    assert.equal(await p.locator(".trend").count(), 3);
+    await p.locator(".plot svg").first().click();
+    await btn("选中时段 ×").click();
+    await matches("/local");
+    await p
+      .locator(".events .msg")
+      .filter({ hasText: "/local" })
+      .last()
+      .click();
+    await btn("批量忽略错误码").waitFor();
+    p.once("dialog", (d) => d.accept("TIMEOUT,CANCEL"));
+    await btn("批量忽略错误码").click();
+    await btn("忽略规则 (2)").waitFor();
+    await btn("撤销").click();
+    await btn("忽略规则 (1)").waitFor();
+    await btn("撤销").click();
+    await btn("忽略规则 (0)").waitFor();
+    await label("统计对象").selectOption("agent");
+    await matches("Planner");
+    await btn("下钻函数").click();
+    await matches("lookup");
+    await btn("主调监控").click();
+    await btn("重置").click();
+    await matches("vector.lookup");
+    await btn("资源监控").click();
+    await label("服务").selectOption("rag");
+    await matches("CPU (%)");
+    await btn("业务监控").click();
+    await matches("检索命中数");
+    await btn("被调监控").click();
+    await label("项目").selectOption("ZTimer");
+    await matches("other-project");
+    assert.equal(await p.locator(".events tbody tr").count(), 1);
+    await label("项目").selectOption("InterviewAgent");
+    await btn("日志管理").click();
+    await p.locator(".empty").waitFor();
     await send([
       ...Array.from({ length: 81 }, (_, i) => ({
         Trace: "background-" + i,
@@ -75,7 +139,7 @@ const assert = require("node:assert/strict");
     assert.equal(await p.locator(".events tbody tr").count(), 80);
     await btn("ERROR 1").waitFor();
     await btn("BM25 关键词检索 84").waitFor();
-    await send([{Message: "late arrival", At: now + 90, Trace: "late"}]);
+    await send([{ Message: "late arrival", At: now + 90, Trace: "late" }]);
     await btn("下一页").click();
     await matches(/^fixture 0$/);
     assert.equal(await p.locator(".events tbody tr").count(), 6);
@@ -92,8 +156,10 @@ const assert = require("node:assert/strict");
     await btn("同链路日志").click();
     await matches("BM25 开始检索");
     await btn("时间正序").waitFor();
-    assert.deepEqual(await p.locator(".events .msg").allTextContents(),
-      ["BM25 开始检索", "BM25 命中 6 条"]);
+    assert.deepEqual(await p.locator(".events .msg").allTextContents(), [
+      "BM25 开始检索",
+      "BM25 命中 6 条",
+    ]);
     await btn("← 返回").click();
     await matches("命中 6 条");
     assert.equal(await p.locator(".events tbody tr").count(), 1);
@@ -139,7 +205,7 @@ const assert = require("node:assert/strict");
     await matches("late arrival");
     assert.deepEqual(errors, []);
     console.log(
-      "Browser OK: empty → live, 86 rows, pagination, method, level, text, trace, saved view, code, time",
+      "Browser OK: five tabs, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
     );
   } finally {
     await browser.close();

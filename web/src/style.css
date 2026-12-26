@@ -133,7 +133,8 @@ section {
 }
 .metrics {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  row-gap: 14px;
   padding: 14px 0;
 }
 .metrics div {
@@ -313,7 +314,9 @@ pre {
   margin-bottom: 14px;
   font-size: 13px;
 }
-.log-summary button { padding: 3px 8px; }
+.log-summary button {
+  padding: 3px 8px;
+}
 .histogram {
   display: flex;
   height: 62px;
@@ -328,7 +331,16 @@ pre {
   justify-content: flex-end;
   padding: 0 1px;
 }
-.histogram div:hover { background: #e6f0fa; }
-.histogram i { background: #548bc4; min-height: 1px; }
-.histogram .band-0 { background: #bd3928; }
-.histogram .band-1 { background: #d49229; }
+.histogram div:hover {
+  background: #e6f0fa;
+}
+.histogram i {
+  background: #548bc4;
+  min-height: 1px;
+}
+.histogram .band-0 {
+  background: #bd3928;
+}
+.histogram .band-1 {
+  background: #d49229;
+}

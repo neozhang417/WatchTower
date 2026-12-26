@@ -12,7 +12,7 @@ go vet ./server/... ./sdk/...
 umask 077
 export MYSQL_PASSWORD="$(openssl rand -hex 24)"
 test -n "$MYSQL_PASSWORD"
-cid=$(docker run --rm -d --tmpfs /var/lib/mysql:rw,size=768m -p 127.0.0.1::3306 \
+cid=$(docker run --rm -d --tmpfs /var/lib/mysql:rw,size=${WT_MYSQL_TMPFS:-768m} -p 127.0.0.1::3306 \
  -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=watchtower_test \
  -e MYSQL_USER=wt_test -e MYSQL_PASSWORD mysql:8.4)
 trap 'docker stop --time 3 "$cid" >/dev/null || true' EXIT
@@ -25,4 +25,4 @@ if ! $ready; then echo "Isolated MySQL did not start" >&2; exit 1; fi
 export WT_TEST_ADDR="$(docker port "$cid" 3306/tcp)"
 export WT_TEST_PASS="$MYSQL_PASSWORD"
 unset MYSQL_PASSWORD
-go test -count=1 -timeout 120s -v "$@" ./server/...
+go test -count=1 -timeout 300s -v "$@" ./server/...

@@ -6,8 +6,16 @@ type Props = {
   focus: (i: number) => void;
   variant: string;
   unit: string;
+  drill: (at: number) => void;
 };
-export default function Trend({ series, hover, focus, variant, unit }: Props) {
+export default function Trend({
+  series,
+  hover,
+  focus,
+  variant,
+  unit,
+  drill,
+}: Props) {
   const n = series.length;
   const lines: [string, string, (s: Stats) => number | null][] =
     variant === "量"
@@ -63,6 +71,14 @@ export default function Trend({ series, hover, focus, variant, unit }: Props) {
           <span>0</span>
         </aside>
         <svg
+          aria-label="点击时间点下钻"
+          onClick={(e) => {
+            const b = e.currentTarget.getBoundingClientRect();
+            const index = Math.round(
+              ((e.clientX - b.left) / b.width) * (n - 1),
+            );
+            if (series[index]) drill(+series[index].Label);
+          }}
           viewBox="0 0 480 120"
           preserveAspectRatio="none"
           onMouseMove={(e) => {

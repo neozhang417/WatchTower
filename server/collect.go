@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -143,26 +142,9 @@ func tail(path, p, s string) error {
 	}
 	return nil
 }
-func collect() {
-	home, _ := os.UserHomeDir()
-	for {
-		for p, services := range projects {
-			for _, s := range services {
-				path := filepath.Join(home, "ZTimer", "logs", s+".log")
-				if p == "InterviewAgent" {
-					path = "/tmp/interview-" + s + ".log"
-				}
-				if err := tail(path, p, s); err != nil {
-					log.Print(err)
-				}
-			}
-		}
-		time.Sleep(2 * time.Second)
-	}
-}
 func read(path string) string { v, _ := os.ReadFile(path); return string(v) }
 func sample() {
-	home, _ := os.UserHomeDir()
+	pid := fmt.Sprint(os.Getpid())
 	prev := map[string]int64{}
 	last := time.Now()
 	for {
@@ -178,39 +160,17 @@ func sample() {
 				}
 			}
 		}
-		files, _ := filepath.Glob("/proc/[0-9]*/exe")
-		for _, f := range files {
-			path, _ := os.Readlink(f)
-			path = strings.TrimSuffix(path, " (deleted)")
-			p, s := "ZTimer", filepath.Base(path)
-			switch {
-			case strings.HasPrefix(path, home+"/interview_agent/"):
-				p = "InterviewAgent"
-				s = "backend"
-			case strings.HasPrefix(path, home+"/ZTimer/") && valid(p, s):
-			case s == "node":
-				cwd, _ := os.Readlink(filepath.Dir(f) + "/cwd")
-				if cwd != home+"/interview-agent-web" {
-					continue
+		// Only this process and aggregate host counters. Never enumerate other processes.
+		if stat := read("/proc/self/stat"); stat != "" {
+			fields := strings.Fields(stat[strings.LastIndex(stat, ")")+1:])
+			if len(fields) >= 22 {
+				cur["self"] = num(fields[11]) + num(fields[12])
+				cpu := -1.0
+				if old, ok := prev["self"]; ok && dt > 0 {
+					cpu = float64(cur["self"]-old) / dt
 				}
-				p = "InterviewAgent"
-				s = "frontend"
-			default:
-				continue
+				add("WatchTower", "server", pid, float64(num(fields[21]))*float64(os.Getpagesize())/1048576, cpu)
 			}
-			d := filepath.Dir(f)
-			a := strings.Fields(read(d + "/stat"))
-			if len(a) < 24 {
-				continue
-			}
-			id := filepath.Base(d)
-			key := id + "-" + a[21]
-			cur[key] = num(a[13]) + num(a[14])
-			cpu := -1.0
-			if old, ok := prev[key]; ok {
-				cpu = float64(cur[key]-old) / dt
-			}
-			add(p, s, id, float64(num(a[23]))*float64(os.Getpagesize())/1048576, cpu)
 		}
 		var total, avail int64
 		for _, l := range strings.Split(read("/proc/meminfo"), "\n") {

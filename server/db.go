@@ -35,6 +35,7 @@ func setup() error {
 }
 
 func openStore(cfg *mysql.Config) error {
+	invalidateSummaries()
 	var err error
 	db, err = sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
@@ -44,7 +45,7 @@ func openStore(cfg *mysql.Config) error {
 	db.SetMaxIdleConns(8)
 	db.SetConnMaxLifetime(3 * time.Minute)
 	for _, s := range []string{
-		`events(id BIGINT PRIMARY KEY AUTO_INCREMENT,project VARCHAR(48),service VARCHAR(48),kind VARCHAR(24),at BIGINT,name TEXT,level VARCHAR(24),message MEDIUMTEXT,trace VARCHAR(255),span VARCHAR(255),parent VARCHAR(255),user TEXT,agent TEXT,func TEXT,resource TEXT,task TEXT,code TEXT,value DOUBLE,failed BOOLEAN,
+		`events(id BIGINT PRIMARY KEY AUTO_INCREMENT,project VARCHAR(48),service VARCHAR(48),kind VARCHAR(24),at BIGINT,name TEXT,level VARCHAR(24),message MEDIUMTEXT,trace VARCHAR(255),span VARCHAR(255),parent VARCHAR(255),user TEXT,agent TEXT,func TEXT,resource TEXT,task TEXT,code TEXT,value DOUBLE,failed BOOLEAN,extra JSON,
  INDEX bytime(project,kind,at DESC,id DESC), INDEX bytrace(project,trace), INDEX byservice(project,kind,service,at DESC,id DESC), INDEX bylevel(project,kind,level,at DESC,id DESC), INDEX expiry(at))`,
 		"batches(token VARCHAR(128) PRIMARY KEY,ts BIGINT,INDEX(ts))",
 		"offsets(file VARCHAR(512) PRIMARY KEY,inode BIGINT UNSIGNED,pos BIGINT,stamp BIGINT)",
@@ -54,5 +55,16 @@ func openStore(cfg *mysql.Config) error {
 			return err
 		}
 	}
-	return nil
+	return ensureExtraColumn()
+}
+func ensureExtraColumn() error {
+	var err error
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='events' AND column_name='extra'").Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		_, err = db.Exec("ALTER TABLE events ADD COLUMN extra JSON")
+	}
+	return err
 }

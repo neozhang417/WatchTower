@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"net/url"
+	"sync"
 )
 
 type logBin struct {
@@ -48,4 +50,56 @@ func summarize(ctx context.Context, tx *sql.Tx, where string, args []any, lo, hi
 		}
 	}
 	return s, rows.Err()
+}
+
+// A page or sort change can reuse the same aggregate. Only immutable results
+// are stored. A commit that overlaps a read prevents publication of that read.
+type summaryKey struct {
+	generation uint64
+	ceiling    int64
+	query      string
+}
+
+var summaries = struct {
+	sync.Mutex
+	generation uint64
+	data       map[summaryKey]logSummary
+}{data: make(map[summaryKey]logSummary)}
+
+func invalidateSummaries() {
+	summaries.Lock()
+	summaries.generation++
+	clear(summaries.data)
+	summaries.Unlock()
+}
+
+func newSummaryKey(params url.Values) summaryKey {
+	summaries.Lock()
+	generation := summaries.generation
+	summaries.Unlock()
+	for _, key := range []string{"page", "order", "ceiling", "group"} {
+		params.Del(key)
+	}
+	return summaryKey{generation: generation, query: params.Encode()}
+}
+
+func (key summaryKey) read(ctx context.Context, tx *sql.Tx, where string, args []any, lo, hi, step int64) (logSummary, error) {
+	summaries.Lock()
+	s, found := summaries.data[key]
+	summaries.Unlock()
+	if found {
+		return s, nil
+	}
+	s, err := summarize(ctx, tx, where, args, lo, hi, step)
+	if err == nil && len(key.query) < 8192 {
+		summaries.Lock()
+		if key.generation == summaries.generation {
+			if len(summaries.data) >= 64 {
+				clear(summaries.data)
+			}
+			summaries.data[key] = s
+		}
+		summaries.Unlock()
+	}
+	return s, err
 }

@@ -19,6 +19,13 @@ func Redact(s string) string {
 
 // Redact checks both indexed fields and the log body.
 func (e *Event) Redact() {
+	for k, v := range e.Extra.Tags {
+		if sensitive.MatchString(k + "=") {
+			delete(e.Extra.Tags, k)
+		} else {
+			e.Extra.Tags[k] = Redact(v)
+		}
+	}
 	for _, field := range []*string{&e.Name, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code} {
 		if *field != "" {
 			*field = Redact(*field)
@@ -28,6 +35,19 @@ func (e *Event) Redact() {
 
 // ValidFields enforces the byte limits shared by sender and receiver.
 func (e *Event) ValidFields() bool {
+	if e.Extra.Retries < 0 || e.Extra.Retries > 1000000 || len(e.Extra.Tags) > 16 {
+		return false
+	}
+	for k, v := range e.Extra.Tags {
+		if !ValidTag(k) || len(v) > 512 {
+			return false
+		}
+	}
 	return !(len(e.Trace) > 255 || len(e.Span) > 255 || len(e.Parent) > 255 ||
 		len(e.User) > 4096 || len(e.Resource) > 4096 || len(e.Name) > 4096 || len(e.Code) > 4096 || len(e.Function) > 4096 || len(e.Task) > 4096 || len(e.Agent) > 4096)
 }
+
+var tagKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,47}$`)
+
+// ValidTag is the common key syntax for ingestion and JSON paths.
+func ValidTag(key string) bool { return tagKey.MatchString(key) }

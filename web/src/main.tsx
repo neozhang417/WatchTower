@@ -6,9 +6,16 @@ import LogSummary, { methods } from "./LogSummary";
 import Trend from "./Trend";
 import "./style.css";
 
-const tabs: Record<string, string> = { log: "RAG 检索日志" };
+const tabs: Record<string, string> = {
+  in: "被调监控",
+  out: "主调监控",
+  resource: "资源监控",
+  metric: "业务监控",
+  log: "日志管理",
+};
 const labels: Record<string, string> = {
   name: "接口 / 操作",
+  points: "监控点",
   service: "服务",
   user: "用户 ID",
   func: "函数",
@@ -25,7 +32,14 @@ const labels: Record<string, string> = {
   failed: "仅失败",
 };
 type Dict = Record<string, string>;
-type View = { ascending?: boolean; tab: string; kind: string; group: string; filters: Dict };
+type View = {
+  window?: [number, number];
+  ascending?: boolean;
+  tab: string;
+  kind: string;
+  group: string;
+  filters: Dict;
+};
 const initial = (tab: string): View => ({
   tab,
   kind: tab,
@@ -36,7 +50,7 @@ const when = () => Date.now();
 function App() {
   const [projects, setProjects] = useState<string[]>([]);
   const [project, choose] = useState("");
-  const [view, setView] = useState<View>(initial("log"));
+  const [view, setView] = useState<View>(initial("in"));
   const { tab, kind, group, filters: f } = view;
   const log = tab === "log",
     resource = tab === "resource",
@@ -55,7 +69,9 @@ function App() {
     [text, input] = useState(""),
     [detail, expand] = useState(0);
   const [hover, focus] = useState(-1),
-    [back, setBack] = useState<{ view: View; page: number; clock: number; ceiling: string }[]>([]);
+    [back, setBack] = useState<
+      { view: View; page: number; clock: number; ceiling: string }[]
+    >([]);
   const [saved, save] = useState<Record<string, Record<string, View>>>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem("wt.rag.views") || "{}");
@@ -68,8 +84,10 @@ function App() {
   });
   const [showRules, toggle] = useState(false);
   const fixed = range === "custom";
-  const from = fixed ? Date.parse(start) : clock - Number(range) * 60000,
-    to = fixed ? Date.parse(end) : clock;
+  const from =
+      view.window?.[0] ??
+      (fixed ? Date.parse(start) : clock - Number(range) * 60000),
+    to = view.window?.[1] ?? (fixed ? Date.parse(end) : clock);
   const ok = from < to && to - from <= 366 * 86400000;
   function reset() {
     freeze("");
@@ -82,17 +100,25 @@ function App() {
     tick(when());
   }
   function change(v: View, history = false) {
-    if (history) setBack((b) => [...b, { view, page, clock, ceiling: data?.ceiling || "" }]);
+    if (history)
+      setBack((b) => [
+        ...b,
+        { view, page, clock, ceiling: data?.ceiling || "" },
+      ]);
     else setBack([]);
     reset();
     if (history) tick(clock);
-    setView(v);
+    setView(
+      history && view.window && !v.window ? { ...v, window: view.window } : v,
+    );
     toggle(false);
   }
   function filter(key: string, v: string, history = false) {
     const filters = { ...f };
     if (v) filters[key] = v;
     else delete filters[key];
+    if (key === "points") delete filters.name;
+    if (key === "name") delete filters.points;
     if (key === "service" && resource) delete filters.resource;
     change({ ...view, filters }, history);
   }
@@ -102,7 +128,7 @@ function App() {
       for (const k of ["service", "agent", "user", "resource", "task", "trace"])
         if (f[k]) v.filters[k] = f[k];
     }
-    change(v);
+    change({ ...v, window: view.window });
   }
   function children(row: Row) {
     change(
@@ -116,23 +142,30 @@ function App() {
     );
   }
   function goLogs(row: Row) {
-    change({ ...initial("log"), ascending: true, filters: { trace: row.Trace } }, true);
+    change(
+      { ...initial("log"), ascending: true, filters: { trace: row.Trace } },
+      true,
+    );
   }
   function failures() {
     change({ ...view, group: "code", filters: { ...f, failed: "1" } }, true);
   }
   function updateSaved(name: string, remove = false) {
-    const next = { ...saved, [project]: { ...saved[project], [name]: view } };
+    const next = {
+      ...saved,
+      [project]: { ...saved[project], [name]: { ...view, window: undefined } },
+    };
     if (remove) delete next[project][name];
     save(next);
     localStorage.setItem("wt.rag.views", JSON.stringify(next));
   }
-  async function rule(x: Rule, del = false) {
+  async function rule(x: Rule, del = false, codes?: string[]) {
     const body = {
       Project: project,
       Service: x.Service,
       Name: x.Name,
       Code: x.Code,
+      Codes: codes,
     };
     try {
       const r = await fetch("/api/rules", {
@@ -160,12 +193,15 @@ function App() {
       .catch(() => fail("无法获取项目列表"));
   }, []);
   useEffect(() => {
-    if (fixed || !live || page || detail) return;
+    if (fixed || view.window || !live || page || detail) return;
     const timer = setInterval(() => {
-      if (!document.hidden) { freeze(""); tick(when()); }
+      if (!document.hidden) {
+        freeze("");
+        tick(when());
+      }
     }, 5000);
     return () => clearInterval(timer);
-  }, [fixed, live, page, detail]);
+  }, [fixed, live, page, detail, view.window]);
   useEffect(() => {
     if (!project || !ok) return;
     const ctl = new AbortController();
@@ -197,7 +233,18 @@ function App() {
     return () => ctl.abort();
   }, [project, view, clock, range, start, end, page, ceiling]);
   const dims = log
-    ? ["func", "user", "trace", "code", "span", "parent", "agent", "task", "resource", "name"]
+    ? [
+        "func",
+        "user",
+        "trace",
+        "code",
+        "span",
+        "parent",
+        "agent",
+        "task",
+        "resource",
+        "name",
+      ]
     : resource
       ? ["service", "resource"]
       : [
@@ -214,21 +261,24 @@ function App() {
           "parent",
         ];
   const extra = [
-    ...dims.filter(
-      (x) =>
-        x !== "service" &&
-        (!resource || x !== "name") &&
-        (!metric || x !== "name"),
-    ),
+    ...(resource ? [] : ["points", "tag"]),
+    ...dims.filter((x) => x !== "service" && (!resource || x !== "name")),
     ...(!resource && !metric ? ["exclude"] : []),
   ];
   const t = data?.total,
-    unit = resource ? (f.name === "CPU (%)" ? "%" : " MiB") : " ms";
+    unit = resource
+      ? f.name === "CPU (%)"
+        ? "%"
+        : " MiB"
+      : metric
+        ? ""
+        : " ms";
   const services = resource
     ? ["WSL", ...(data?.services || [])]
     : data?.services || [];
   const total = t?.Count ?? 0;
   function gotoLatest(at: number) {
+    change({ ...view, window: undefined });
     setRange("custom");
     setEnd(minute(at + 60000));
     setStart(minute(at - 29 * 60000));
@@ -281,8 +331,8 @@ function App() {
                 type="datetime-local"
                 value={start}
                 onChange={(e) => {
+                  change({ ...view, window: undefined });
                   setStart(e.target.value);
-                  reset();
                 }}
               />
               <span>至</span>
@@ -290,8 +340,8 @@ function App() {
                 type="datetime-local"
                 value={end}
                 onChange={(e) => {
+                  change({ ...view, window: undefined });
                   setEnd(e.target.value);
-                  reset();
                 }}
               />
             </>
@@ -300,8 +350,8 @@ function App() {
             aria-label="时间范围"
             value={range}
             onChange={(e) => {
+              change({ ...view, window: undefined });
               setRange(e.target.value);
-              reset();
             }}
           >
             <option value="5">最近 5 分钟</option>
@@ -358,16 +408,14 @@ function App() {
               <select
                 aria-label="统计对象"
                 value={kind}
-                onChange={(e) =>
-                  change({ ...initial(tab), kind: e.target.value })
-                }
+                onChange={(e) => change({ ...view, kind: e.target.value })}
               >
                 <option value="in">入口请求</option>
                 <option value="agent">Agent 调用</option>
                 <option value="function">函数调用</option>
               </select>
             )}
-            {log ? (
+            {log && project === "InterviewAgent" && (
               <select
                 aria-label="检索方式"
                 value={f.func || ""}
@@ -375,24 +423,27 @@ function App() {
               >
                 <option value="">全部检索方式</option>
                 {Object.entries(methods).map(([k, name]) => (
-                  <option key={k} value={k}>{name}</option>
-                ))}
-                {f.func && !Object.hasOwn(methods, f.func) && <option value={f.func}>{f.func}</option>}
-              </select>
-            ) : (
-              <select
-                aria-label="服务"
-                value={f.service || ""}
-                onChange={(e) => filter("service", e.target.value)}
-              >
-                {!resource && <option value="">全部服务</option>}
-                {services.map((s) => (
-                  <option value={s} key={s}>
-                    {s === "WSL" ? "WSL 共享主机" : s}
+                  <option key={k} value={k}>
+                    {name}
                   </option>
                 ))}
+                {f.func && !Object.hasOwn(methods, f.func) && (
+                  <option value={f.func}>{f.func}</option>
+                )}
               </select>
             )}
+            <select
+              aria-label="服务"
+              value={f.service || ""}
+              onChange={(e) => filter("service", e.target.value)}
+            >
+              {!resource && <option value="">全部服务</option>}
+              {services.map((s) => (
+                <option value={s} key={s}>
+                  {s === "WSL" ? "WSL 共享主机" : s}
+                </option>
+              ))}
+            </select>
             {log && (
               <select
                 aria-label="日志级别"
@@ -420,7 +471,18 @@ function App() {
                 onChange={(e) => filter("name", e.target.value)}
               >
                 <option value="">全部指标</option>
-                <option>{"首字响应时间"}</option>
+                {Array.from(
+                  new Set([
+                    f.name,
+                    ...(group === "name"
+                      ? (data?.groups || []).map((g) => g.Label)
+                      : []),
+                  ]),
+                )
+                  .filter(Boolean)
+                  .map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
               </select>
             )}
             {log && (
@@ -443,7 +505,7 @@ function App() {
               <option value="">＋ 添加筛选</option>
               {extra.map((d) => (
                 <option key={d} value={d}>
-                  {labels[d]}
+                  {d === "tag" ? "自定义字段" : labels[d]}
                 </option>
               ))}
             </select>
@@ -452,7 +514,15 @@ function App() {
                 className="line"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  filter(field, text.trim());
+                  if (field === "tag") {
+                    const [key, ...values] = text.trim().split("=");
+                    if (
+                      !/^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/.test(key) ||
+                      !values.join("=")
+                    )
+                      return;
+                    filter("tag." + key, values.join("="));
+                  } else filter(field, text.trim());
                 }}
               >
                 <input
@@ -461,7 +531,13 @@ function App() {
                   value={text}
                   onChange={(e) => input(e.target.value)}
                   placeholder={
-                    field === "exclude" ? "多个错误码用逗号分隔" : "精确匹配"
+                    field === "tag"
+                      ? "字段名=值"
+                      : field === "points"
+                        ? "多个接口名用逗号分隔"
+                        : field === "exclude"
+                          ? "多个错误码用逗号分隔"
+                          : "精确匹配"
                   }
                 />
                 <button>确定</button>
@@ -471,8 +547,21 @@ function App() {
               <select
                 aria-label="分组"
                 value={group}
-                onChange={(e) => change({ ...view, group: e.target.value })}
+                onChange={(e) => {
+                  let key = e.target.value;
+                  if (key === "tag") {
+                    const tag = prompt("自定义字段名")?.trim();
+                    if (!tag || !/^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/.test(tag))
+                      return;
+                    key = "tag." + tag;
+                  }
+                  change({ ...view, group: key });
+                }}
               >
+                <option value="tag">按自定义字段分组</option>
+                {group.startsWith("tag.") && (
+                  <option value={group}>{group}</option>
+                )}
                 {dims.map((d) => (
                   <option key={d} value={d}>
                     按{metric && d === "name" ? "指标" : labels[d]}分组
@@ -489,8 +578,8 @@ function App() {
                 const target = saved[project]?.[key];
                 if (
                   key &&
-                  target?.kind === "log" &&
-                  target.tab === "log" &&
+                  target &&
+                  Object.hasOwn(tabs, target.tab) &&
                   target.filters
                 )
                   change(target);
@@ -519,15 +608,21 @@ function App() {
             </button>
           </div>
           <div className="line chips">
+            {view.window && (
+              <button onClick={() => change({ ...view, window: undefined })}>
+                选中时段 ×
+              </button>
+            )}
             {Object.entries(f)
               .filter(
                 ([k]) =>
-                  !["service", "level", "func"].includes(k) &&
+                  !["service", "level"].includes(k) &&
+                  !(log && project === "InterviewAgent" && k === "func") &&
                   !(k === "name" && (resource || metric)),
               )
               .map(([k, v]) => (
                 <button key={k} onClick={() => filter(k, "")}>
-                  {labels[k]} {k === "failed" ? "" : v} ×
+                  {labels[k] || k} {k === "failed" ? "" : v} ×
                 </button>
               ))}
             {Object.entries(saved[project] || {})
@@ -591,7 +686,9 @@ function App() {
                 </button>
               )}
             </div>
-            {log && total > 0 && <LogSummary data={data} to={to} select={filter} />}
+            {log && total > 0 && (
+              <LogSummary data={data} to={to} select={filter} />
+            )}
             {call && (
               <section className="metrics">
                 {[
@@ -607,6 +704,16 @@ function App() {
                     t.Success + t.Failed ? fmt(rate(t, false)) + "%" : "—",
                   ],
                   ["已忽略", fmt(t.Ignored)],
+                  ["超时量", fmt(t.Timeouts)],
+                  [
+                    "超时率",
+                    t.Success + t.Failed
+                      ? fmt((100 * t.Timeouts) / (t.Success + t.Failed)) + "%"
+                      : "—",
+                  ],
+                  ["重试次数", fmt(t.Retries)],
+                  ["平均耗时", t.Success + t.Failed ? fmt(t.Avg) + " ms" : "—"],
+                  ["最大耗时", t.Success + t.Failed ? fmt(t.Max) + " ms" : "—"],
                   ["P95", t.Success + t.Failed ? fmt(t.P95) + " ms" : "—"],
                   ["P99", t.Success + t.Failed ? fmt(t.P99) + " ms" : "—"],
                 ].map(([key, n]) => (
@@ -629,6 +736,12 @@ function App() {
                   <Trend
                     key={v}
                     series={data.series}
+                    drill={(at) =>
+                      change(
+                        { ...view, window: [at, Math.min(to, at + data.step)] },
+                        true,
+                      )
+                    }
                     hover={hover}
                     focus={focus}
                     variant={v}
@@ -647,7 +760,9 @@ function App() {
                     <thead>
                       <tr>
                         <th>
-                          {metric && group === "name" ? "指标" : labels[group]}
+                          {metric && group === "name"
+                            ? "指标"
+                            : labels[group] || group}
                         </th>
                         <th>{call ? "总量" : "样本数"}</th>
                         {call && (
@@ -738,7 +853,11 @@ function App() {
                 </h3>
                 <div className="spacer" />
                 {log && (
-                  <button onClick={() => change({ ...view, ascending: !view.ascending }, true)}>
+                  <button
+                    onClick={() =>
+                      change({ ...view, ascending: !view.ascending }, true)
+                    }
+                  >
                     {view.ascending ? "时间正序" : "时间倒序"}
                   </button>
                 )}
@@ -786,7 +905,7 @@ function App() {
                     <thead>
                       <tr>
                         <th>时间</th>
-                        <th>{log ? "检索方式" : "服务"}</th>
+                        <th>{log ? "服务 / 函数" : "服务"}</th>
                         <th>{log ? "级别" : call ? "结果" : "数值"}</th>
                         <th>
                           {log ? "日志正文" : call ? "接口 / 操作" : "指标"}
@@ -847,7 +966,7 @@ function RecordLine({
   detail: number;
   expand: (i: number) => void;
   goLogs: (r: Row) => void;
-  rule: (r: Rule) => void;
+  rule: (r: Rule, del?: boolean, codes?: string[]) => void;
   filter: (k: string, v: string, h: boolean) => void;
 }) {
   const state = log
@@ -869,7 +988,15 @@ function RecordLine({
         <td>
           {time(e.At)}.{String(e.At % 1000).padStart(3, "0")}
         </td>
-        <td>{log ? (Object.hasOwn(methods, e.Function) ? methods[e.Function] : e.Function || "—") : e.Service}</td>
+        <td>
+          {e.Service}
+          {log &&
+            e.Function &&
+            " / " +
+              (Object.hasOwn(methods, e.Function)
+                ? methods[e.Function]
+                : e.Function)}
+        </td>
         <td
           className={
             e.Failed || e.Level === "ERROR"
@@ -924,6 +1051,14 @@ function RecordLine({
       {more && (
         <tr>
           <td colSpan={log ? 5 : 6} className="detail">
+            {call && (
+              <small>
+                重试 {e.Extra?.Retries || 0} 次 ·{" "}
+                {e.Extra?.Timeout || e.Code === "TIMEOUT"
+                  ? "超时"
+                  : "未标记超时"}
+              </small>
+            )}
             {log && <pre>{e.Message}</pre>}
             <div className="line">
               {Object.entries({
@@ -938,16 +1073,36 @@ function RecordLine({
                 span: e.Span,
                 parent: e.Parent,
                 code: e.Code,
+                ...Object.fromEntries(
+                  Object.entries(e.Extra?.Tags || {}).map(([k, v]) => [
+                    "tag." + k,
+                    v,
+                  ]),
+                ),
               }).map(
                 ([k, v]) =>
                   v && (
                     <button key={k} onClick={() => filter(k, v, true)}>
-                      {labels[k]} · {v}
+                      {labels[k] || k} · {v}
                     </button>
                   ),
               )}
               {call && e.Code && (
                 <>
+                  <button
+                    onClick={() => {
+                      const codes = prompt(
+                        "按当前服务和接口忽略错误码，多个用逗号分隔",
+                        e.Code,
+                      )
+                        ?.split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      if (codes?.length) rule(e, false, codes);
+                    }}
+                  >
+                    批量忽略错误码
+                  </button>
                   <button onClick={() => filter("exclude", e.Code, true)}>
                     本次排除
                   </button>

@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"math"
 	"net/http"
 	"sort"
@@ -17,6 +18,7 @@ type Row struct {
 }
 type Stats struct {
 	Label                           string
+	Timeouts, Retries               int
 	Count, Failed, Ignored, Success int
 	P95, P99, Avg, Max              float64
 	values                          []float64
@@ -28,6 +30,10 @@ func (s *Stats) add(e Row) {
 		s.Ignored++
 		return
 	}
+	if e.Extra.Timeout || strings.EqualFold(e.Code, "TIMEOUT") {
+		s.Timeouts++
+	}
+	s.Retries += e.Extra.Retries
 	if e.Failed {
 		s.Failed++
 	} else {
@@ -49,6 +55,9 @@ func (s *Stats) finish() {
 	s.values = nil
 }
 func field(e Row, k string) string {
+	if strings.HasPrefix(k, "tag.") {
+		return e.Extra.Tags[k[4:]]
+	}
 	switch k {
 	case "name":
 		return e.Name
@@ -88,20 +97,45 @@ func query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rr := []Rule{}
-	if k != "log" {
+	if k != "log" && k != "metric" && k != "resource" {
 		rr = rules(p)
 	}
 	ignored := map[Rule]bool{}
 	for _, x := range rr {
 		ignored[x] = true
 	}
-	scope := "project=? AND kind=? AND service='rag'"
+	scope := "project=? AND kind=?"
+	if p == "ZTimer" {
+		scope += " AND service IN ('xtimer','WSL')"
+	}
 	where := scope
 	args := []any{p, k}
 	for _, col := range []string{"service", "name", "level", "agent", "func", "user", "task", "resource", "code", "trace", "span", "parent"} {
 		if v := q.Get(col); v != "" {
 			where += " AND " + col + "=?"
 			args = append(args, v)
+		}
+	}
+	if raw := q.Get("points"); raw != "" {
+		points := strings.Split(raw, ",")
+		if len(points) > 64 {
+			http.Error(w, "too many points", 400)
+			return
+		}
+		where += " AND name IN (" + strings.TrimSuffix(strings.Repeat("?,", len(points)), ",") + ")"
+		for _, point := range points {
+			args = append(args, strings.TrimSpace(point))
+		}
+	}
+	for key, values := range q {
+		if strings.HasPrefix(key, "tag.") && len(values) > 0 {
+			if !wt.ValidTag(key[4:]) {
+				http.Error(w, "invalid tag", 400)
+				return
+			}
+			path := "$.Tags." + key[4:]
+			where += " AND JSON_UNQUOTE(JSON_EXTRACT(extra,?))=?"
+			args = append(args, path, values[0])
 		}
 	}
 	if v := q.Get("q"); v != "" {
@@ -118,6 +152,7 @@ func query(w http.ResponseWriter, r *http.Request) {
 		where += " AND failed=1"
 	}
 	// Keep total, latest matching timestamp and page contents on one snapshot.
+	key := newSummaryKey(r.URL.Query())
 	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		http.Error(w, "database unavailable", 503)
@@ -139,7 +174,7 @@ func query(w http.ResponseWriter, r *http.Request) {
 	where += " AND id<=?"
 	args = append(args, ceiling)
 	var latest int64
-	if err := tx.QueryRowContext(r.Context(), "SELECT coalesce(max(at),0) FROM events WHERE "+where, args...).Scan(&latest); err != nil {
+	if err := tx.QueryRowContext(r.Context(), "SELECT COALESCE((SELECT at FROM events WHERE "+where+" ORDER BY at DESC,id DESC LIMIT 1),0)", args...).Scan(&latest); err != nil {
 		http.Error(w, "latest query failed", 500)
 		return
 	}
@@ -170,14 +205,31 @@ func query(w http.ResponseWriter, r *http.Request) {
 		if q.Get("order") == "asc" {
 			sql = "SELECT * FROM events WHERE " + where + " ORDER BY at ASC,id ASC"
 		}
-		summary, err = summarize(r.Context(), tx, where, args, lo, hi, step)
+		key.ceiling = ceiling
+		summary, err = key.read(r.Context(), tx, where, args, lo, hi, step)
 		if err != nil {
 			http.Error(w, "summary failed", 500)
 			return
 		}
 		total.Count = summary.Count
-		sql += " LIMIT 80 OFFSET ?"
-		args = append(args, offset)
+		if offset >= int64(total.Count) {
+			sql += " LIMIT 0"
+		} else if offset >= 800 {
+			order, reverse := " DESC", " ASC"
+			if q.Get("order") == "asc" {
+				order, reverse = reverse, order
+			}
+			scan := order
+			limit := min(int64(80), int64(total.Count)-offset)
+			if tail := int64(total.Count) - offset - limit; tail < offset {
+				offset, scan = tail, reverse
+			}
+			sql = "SELECT e.* FROM (SELECT id FROM events WHERE " + where + " ORDER BY at" + scan + ",id" + scan + " LIMIT ? OFFSET ?) page_ids JOIN events e ON e.id=page_ids.id ORDER BY e.at" + order + ",e.id" + order
+			args = append(args, limit, offset)
+		} else {
+			sql += " LIMIT 80 OFFSET ?"
+			args = append(args, offset)
+		}
 	}
 	res, err := tx.QueryContext(r.Context(), sql, args...)
 	if err != nil {
@@ -187,8 +239,13 @@ func query(w http.ResponseWriter, r *http.Request) {
 	defer res.Close()
 	for res.Next() {
 		var e Row
-		if err := res.Scan(&e.ID, &e.Project, &e.Service, &e.Kind, &e.At, &e.Name, &e.Level, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code, &e.Value, &e.Failed); err != nil {
+		var extra []byte
+		if err := res.Scan(&e.ID, &e.Project, &e.Service, &e.Kind, &e.At, &e.Name, &e.Level, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code, &e.Value, &e.Failed, &extra); err != nil {
 			http.Error(w, "decode failed", 500)
+			return
+		}
+		if len(extra) > 0 && json.Unmarshal(extra, &e.Extra) != nil {
+			http.Error(w, "invalid extra", 500)
 			return
 		}
 		e.Ignored = e.Failed && ignored[Rule{p, e.Service, e.Name, e.Code}]
@@ -250,5 +307,5 @@ func query(w http.ResponseWriter, r *http.Request) {
 		b.finish()
 		series = append(series, b)
 	}
-	reply(w, map[string]any{"total": total, "rows": rows, "groups": list, "series": series, "rules": rr, "latest": latest, "services": projects[p], "step": step})
+	reply(w, map[string]any{"total": total, "rows": rows, "ceiling": strconv.FormatInt(ceiling, 10), "groups": list, "series": series, "rules": rr, "latest": latest, "services": projects[p], "step": step})
 }

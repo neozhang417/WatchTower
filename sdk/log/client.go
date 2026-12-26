@@ -1,13 +1,11 @@
 package log
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -17,7 +15,13 @@ import (
 	"unicode/utf8"
 )
 
+type Extra struct {
+	Timeout bool              `json:",omitempty"`
+	Retries int               `json:",omitempty"`
+	Tags    map[string]string `json:",omitempty"`
+}
 type Fields struct {
+	Extra                                                            Extra
 	Trace, Span, Parent, User, Agent, Function, Resource, Task, Code string
 }
 type Event struct {
@@ -28,15 +32,20 @@ type Event struct {
 	Failed                                       bool
 }
 type Config struct {
+	// Optional private per-instance directory. A zero limit defaults to 64 MiB.
+	SpoolDir   string
+	SpoolBytes int64
 	// LogsOnly keeps span context and completion logs without sending measurements.
 	LogsOnly                                      bool
 	Project, Service, Endpoint, Level, LocalLevel string
 	Capacity                                      int
 }
 type Client struct {
+	pending               atomic.Int64
 	cfg                   Config
 	remoteRank, localRank int
-	normal, critical      chan *Event
+	normal                *eventQueue
+	critical              chan *Event
 	fallback              chan string
 	stop, done            chan struct{}
 	mu                    sync.RWMutex
@@ -49,7 +58,7 @@ type Client struct {
 var global atomic.Pointer[Client]
 
 func Init(project, service string) func() {
-	c := New(Config{LogsOnly: true, Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
+	c := New(Config{SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
 	global.Store(c)
 	return func() { global.CompareAndSwap(c, nil); c.Close() }
 }
@@ -66,7 +75,7 @@ func New(cfg Config) *Client {
 	if cfg.LocalLevel == "" {
 		cfg.LocalLevel = "OFF"
 	}
-	c := &Client{cfg: cfg, remoteRank: rank(cfg.Level), localRank: rank(cfg.LocalLevel), fallback: make(chan string, 64), normal: make(chan *Event, cfg.Capacity), critical: make(chan *Event, 256), stop: make(chan struct{}), done: make(chan struct{}), http: &http.Client{Timeout: 650 * time.Millisecond}}
+	c := &Client{cfg: cfg, remoteRank: rank(cfg.Level), localRank: rank(cfg.LocalLevel), fallback: make(chan string, 64), normal: newQueue(cfg.Capacity), critical: make(chan *Event, 256), stop: make(chan struct{}), done: make(chan struct{}), http: &http.Client{Timeout: 650 * time.Millisecond}}
 	go func() {
 		for {
 			select {
@@ -91,7 +100,7 @@ func (c *Client) Close() {
 	select {
 	case <-c.done:
 	case <-time.After(2 * time.Second):
-		fmt.Fprintf(os.Stderr, "Watchtower flush timeout, queued=%d\n", len(c.normal)+len(c.critical))
+		fmt.Fprintf(os.Stderr, "Watchtower flush timeout, queued=%d\n", int(c.normal.tail.Load()-c.normal.head.Load())+len(c.critical))
 	}
 	if n := c.Dropped(); n > 0 {
 		fmt.Fprintf(os.Stderr, "Watchtower dropped=%d\n", n)
@@ -209,7 +218,11 @@ func (e Code) Error() string { return string(e) }
 var pool = sync.Pool{New: func() any { return new(Event) }}
 
 func size(e *Event) int64 {
-	return int64(len(e.Message) + len(e.Name) + len(e.User) + len(e.Resource) + len(e.Agent) + len(e.Function) + len(e.Task) + len(e.Trace) + len(e.Code) + len(e.Parent) + len(e.Span) + 320)
+	n := 0
+	for k, v := range e.Extra.Tags {
+		n += len(k) + len(v) + 8
+	}
+	return int64(n + len(e.Message) + len(e.Name) + len(e.User) + len(e.Resource) + len(e.Agent) + len(e.Function) + len(e.Task) + len(e.Trace) + len(e.Code) + len(e.Parent) + len(e.Span) + 320)
 }
 func (c *Client) release(e *Event) {
 	c.queuedBytes.Add(-size(e))
@@ -222,6 +235,13 @@ func (c *Client) enqueue(e Event) {
 	}
 	// Validate each record before batching so one invalid context cannot
 	// cause the receiver to reject hundreds of unrelated messages.
+	if len(e.Extra.Tags) > 0 {
+		tags := make(map[string]string, len(e.Extra.Tags))
+		for k, v := range e.Extra.Tags {
+			tags[k] = v
+		}
+		e.Extra.Tags = tags
+	}
 	e.Redact()
 	if !e.ValidFields() {
 		c.dropped.Add(1)
@@ -235,27 +255,28 @@ func (c *Client) enqueue(e Event) {
 		}
 		e.Message = e.Message[:cut] + "…"
 	}
-	q := c.normal
-	if e.Failed || e.Level == "ERROR" {
-		q = c.critical
-	}
+	urgent := e.Failed || e.Level == "ERROR"
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if !c.closed {
 		budget := int64(32 << 20)
-		if q == c.critical {
+		if urgent {
 			budget += 4 << 20
 		}
 		n := size(&e)
 		if c.queuedBytes.Add(n) <= budget {
 			item := pool.Get().(*Event)
 			*item = e
-			select {
-			case q <- item:
+			if urgent {
+				select {
+				case c.critical <- item:
+					return
+				default:
+				}
+			} else if c.normal.push(item) {
 				return
-			default:
-				c.release(item)
 			}
+			c.release(item)
 		} else {
 			c.queuedBytes.Add(-n)
 		}
@@ -274,6 +295,12 @@ func (c *Client) loop() {
 	defer tick.Stop()
 	batch := make([]*Event, 0, 256)
 	var blockedUntil time.Time
+	disk := openSpool(c.cfg)
+	if disk != nil {
+		for _, b := range disk.queue {
+			c.pending.Add(int64(b.count))
+		}
+	}
 	flush := func() {
 		if len(batch) == 0 {
 			return
@@ -285,31 +312,29 @@ func (c *Client) loop() {
 			}
 			batch = batch[:0]
 		}()
-		if time.Now().After(blockedUntil) {
+		if disk != nil || time.Now().After(blockedUntil) {
 			data, err := json.Marshal(batch)
 			if err == nil {
 				token := id()
-				for i := 0; i < 2; i++ {
-					req, err := http.NewRequest("POST", c.cfg.Endpoint+"/api/ingest", bytes.NewReader(data))
-					if err != nil {
-						break
-					}
-					req.Header.Set("Content-Type", "application/json")
-					req.Header.Set("X-Batch", token)
-					res, err := c.http.Do(req)
-					if err == nil {
-						io.Copy(io.Discard, res.Body)
-						res.Body.Close()
-						if res.StatusCode/100 == 2 {
-							return
-						}
-					}
-					if i == 0 {
+				status := temporary
+				if time.Now().After(blockedUntil) {
+					status = c.send(data, token)
+					if status == temporary {
 						time.Sleep(80 * time.Millisecond)
+						status = c.send(data, token)
+					}
+					if status == delivered {
+						return
+					}
+					if status == temporary {
+						blockedUntil = time.Now().Add(300 * time.Millisecond)
 					}
 				}
+				if status == temporary && disk.save(data, token, len(batch)) {
+					c.pending.Add(int64(len(batch)))
+					return
+				}
 			}
-			blockedUntil = time.Now().Add(300 * time.Millisecond)
 		}
 		c.dropped.Add(uint64(len(batch)))
 		for _, e := range batch {
@@ -335,26 +360,40 @@ func (c *Client) loop() {
 			raw = 0
 		}
 	}
+	onTick := func() {
+		flush()
+		raw = 0
+		if time.Now().After(blockedUntil) && !c.replay(disk) {
+			blockedUntil = time.Now().Add(time.Second)
+		}
+	}
 	for {
+		select {
+		case <-tick.C:
+			onTick()
+		default:
+		}
 		select {
 		case e := <-c.critical:
 			appendItem(e)
 		default:
+			if item := c.normal.next(); item != nil {
+				appendItem(item)
+				continue
+			}
 			select {
 			case e := <-c.critical:
 				appendItem(e)
-			case e := <-c.normal:
-				appendItem(e)
+			case <-c.normal.wake:
 			case <-tick.C:
-				flush()
-				raw = 0
+				onTick()
 			case <-c.stop:
 				// Close excludes all further sends before signalling stop.
 				for len(c.critical) > 0 {
 					appendItem(<-c.critical)
 				}
-				for len(c.normal) > 0 {
-					appendItem(<-c.normal)
+				for item := c.normal.pop(); item != nil; item = c.normal.pop() {
+					appendItem(item)
 				}
 				flush()
 				return

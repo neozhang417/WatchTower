@@ -8,13 +8,15 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 	wt "watchtower.local/sdk/log"
 )
 
 var db *sql.DB
-var projects = map[string][]string{"InterviewAgent": {"rag"}}
+var projects = map[string][]string{"InterviewAgent": {"rag", "backend", "frontend"}, "ZTimer": {"xtimer"}, "WatchTower": {"server"}}
 
 func valid(p, s string) bool {
 	for _, v := range projects[p] {
@@ -41,12 +43,16 @@ func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) erro
 		}
 	}
 	if len(events) > 0 {
-		args := make([]any, 0, 18*len(events))
+		args := make([]any, 0, 19*len(events))
 		for _, e := range events {
 			e.Redact()
-			args = append(args, e.Project, e.Service, e.Kind, e.At, e.Name, e.Level, e.Message, e.Trace, e.Span, e.Parent, e.User, e.Agent, e.Function, e.Resource, e.Task, e.Code, e.Value, e.Failed)
+			extra, err := json.Marshal(e.Extra)
+			if err != nil {
+				return err
+			}
+			args = append(args, e.Project, e.Service, e.Kind, e.At, e.Name, e.Level, e.Message, e.Trace, e.Span, e.Parent, e.User, e.Agent, e.Function, e.Resource, e.Task, e.Code, e.Value, e.Failed, string(extra))
 		}
-		vals := strings.TrimSuffix(strings.Repeat("(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
+		vals := strings.TrimSuffix(strings.Repeat("(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
 		if _, err = tx.Exec("INSERT INTO events VALUES "+vals, args...); err != nil {
 			return err
 		}
@@ -56,7 +62,14 @@ func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) erro
 			return err
 		}
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	for _, e := range events {
+		if e.Kind == "log" {
+			invalidateSummaries()
+			break
+		}
+	}
+	return err
 }
 func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -83,7 +96,7 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, e := range es {
 		if !valid(e.Project, e.Service) || e.At <= 0 || e.At > 253402300799999 || !allowed[e.Kind] ||
-			!validLevel(e.Level) || !e.ValidFields() {
+			(e.Kind == "log" && !validLevel(e.Level)) || !e.ValidFields() {
 			http.Error(w, "unknown source", 400)
 			return
 		}
@@ -96,7 +109,7 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-var allowed = map[string]bool{"log": true}
+var allowed = map[string]bool{"in": true, "agent": true, "function": true, "out": true, "metric": true, "resource": true, "log": true}
 
 type Rule struct{ Project, Service, Name, Code string }
 
@@ -116,16 +129,44 @@ func rules(project string) []Rule {
 	return a
 }
 func rule(w http.ResponseWriter, r *http.Request) {
-	var x Rule
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&x) != nil || !valid(x.Project, x.Service) || x.Name == "" || x.Code == "" {
+	var x struct {
+		Rule
+		Codes []string
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&x) != nil || !valid(x.Project, x.Service) || x.Name == "" || utf8.RuneCountInString(x.Name) > 384 || wt.Redact(x.Name) != x.Name {
 		http.Error(w, "invalid rule", 400)
 		return
+	}
+	if len(x.Codes) == 0 {
+		x.Codes = []string{x.Code}
+	}
+	if len(x.Codes) > 64 {
+		http.Error(w, "too many codes", 400)
+		return
+	}
+	for _, code := range x.Codes {
+		if strings.TrimSpace(code) == "" || utf8.RuneCountInString(code) > 128 || wt.Redact(code) != code {
+			http.Error(w, "invalid code", 400)
+			return
+		}
 	}
 	q := "INSERT IGNORE INTO rules VALUES(?,?,?,?)"
 	if r.Method == "DELETE" {
 		q = "DELETE FROM rules WHERE project=? AND service=? AND name=? AND code=?"
 	}
-	if _, err := db.Exec(q, x.Project, x.Service, x.Name, x.Code); err != nil {
+	tx, err := db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "busy", 503)
+		return
+	}
+	defer tx.Rollback()
+	for _, code := range x.Codes {
+		if _, err = tx.ExecContext(r.Context(), q, x.Project, x.Service, x.Name, code); err != nil {
+			http.Error(w, "busy", 503)
+			return
+		}
+	}
+	if tx.Commit() != nil {
 		http.Error(w, "busy", 503)
 		return
 	}
@@ -133,8 +174,17 @@ func rule(w http.ResponseWriter, r *http.Request) {
 }
 func routes() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) { reply(w, []string{"InterviewAgent"}) })
+	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
+		names := make([]string, 0, len(projects))
+		for p := range projects {
+			names = append(names, p)
+		}
+		sort.Strings(names)
+		reply(w, names)
+	})
 	m.HandleFunc("POST /api/ingest", ingest)
+	m.HandleFunc("POST /api/rules", rule)
+	m.HandleFunc("DELETE /api/rules", rule)
 
 	m.HandleFunc("GET /api/query", query)
 	m.Handle("/", http.FileServer(http.Dir("web/dist")))
@@ -153,6 +203,23 @@ func routes() http.Handler {
 	})
 }
 func main() {
+	if raw := os.Getenv("WT_EXTRA_PROJECTS"); raw != "" {
+		var extra map[string][]string
+		if json.Unmarshal([]byte(raw), &extra) != nil {
+			log.Fatal("invalid WT_EXTRA_PROJECTS")
+		}
+		for p, services := range extra {
+			if projects[p] != nil || len(p) == 0 || len(p) > 48 || len(services) == 0 {
+				log.Fatal("invalid or duplicate project")
+			}
+			for _, service := range services {
+				if len(service) == 0 || len(service) > 48 || service == "WSL" {
+					log.Fatal("invalid service")
+				}
+			}
+			projects[p] = services
+		}
+	}
 	os.MkdirAll("data", 0700)
 	if err := setup(); err != nil {
 		log.Fatal(err)
@@ -160,11 +227,13 @@ func main() {
 	go func() {
 		for {
 			db.Exec("DELETE FROM events WHERE at<?", time.Now().AddDate(0, 0, -30).UnixMilli())
+			invalidateSummaries()
 			db.Exec("DELETE FROM batches WHERE ts<?", time.Now().Add(-24*time.Hour).UnixMilli())
 			time.Sleep(time.Hour)
 		}
 	}()
 
+	go sample()
 	addr := "127.0.0.1:8787"
 	if os.Getenv("WT_PORT") == "8788" {
 		addr = "127.0.0.1:8788"

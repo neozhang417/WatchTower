@@ -1,6 +1,8 @@
 export type Stats = {
   Label: string;
   Count: number;
+  Timeouts: number;
+  Retries: number;
   Success: number;
   Failed: number;
   Ignored: number;
@@ -16,6 +18,11 @@ export type Rule = {
   Code: string;
 };
 export type Row = Rule & {
+  Extra?: {
+    Tags?: Record<string, string>;
+    Retries?: number;
+    Timeout?: boolean;
+  };
   ID: number;
   At: number;
   Trace: string;
