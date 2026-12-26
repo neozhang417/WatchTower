@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -26,7 +26,7 @@ func valid(p, s string) bool {
 	return false
 }
 
-var sensitive = regexp.MustCompile(`(?i)(password|passwd|authorization|cookie|secret|api[_-]?key|token|access[_-]?key|dsn|credential)["' ]*[:=]`)
+var sensitive = regexp.MustCompile(`(?i)(password|passwd|authorization|cookie|secret|api[_-]?key|token|access[_-]?key|dsn|credential)["'\s]*[:=]`)
 var dsn = regexp.MustCompile(`[^\s:]+:[^\s]+@(tcp|unix)\(|://[^/ ]+:[^/ ]+@|(?i)bearer\s`)
 
 func clean(s string) string {
@@ -34,6 +34,15 @@ func clean(s string) string {
 		return "[敏感内容已隐藏]"
 	}
 	return strings.ToValidUTF8(s, "�")
+}
+
+// Apply the same credential checks to indexed fields as to the log body.
+func redact(e *wt.Event) {
+	for _, field := range []*string{&e.Name, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code} {
+		if *field != "" {
+			*field = clean(*field)
+		}
+	}
 }
 func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) error {
 	tx, err := db.Begin()
@@ -53,7 +62,8 @@ func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) erro
 	if len(events) > 0 {
 		args := make([]any, 0, 18*len(events))
 		for _, e := range events {
-			args = append(args, e.Project, e.Service, e.Kind, e.At, clean(e.Name), e.Level, clean(e.Message), e.Trace, e.Span, e.Parent, e.User, e.Agent, e.Function, e.Resource, e.Task, e.Code, e.Value, e.Failed)
+			redact(&e)
+			args = append(args, e.Project, e.Service, e.Kind, e.At, e.Name, e.Level, e.Message, e.Trace, e.Span, e.Parent, e.User, e.Agent, e.Function, e.Resource, e.Task, e.Code, e.Value, e.Failed)
 		}
 		vals := strings.TrimSuffix(strings.Repeat("(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
 		if _, err = tx.Exec("INSERT INTO events VALUES "+vals, args...); err != nil {
@@ -71,19 +81,34 @@ func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
 }
+func validLevel(l string) bool {
+	switch l {
+	case "DEBUG", "INFO", "WARN", "ERROR":
+		return true
+	}
+	return false
+}
 func ingest(w http.ResponseWriter, r *http.Request) {
 	var es []wt.Event
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&es) != nil || len(es) > 512 || len(es) == 0 {
+	token := r.Header.Get("X-Batch")
+	if len(token) > 128 {
+		http.Error(w, "invalid batch ID", 400)
+		return
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	if dec.Decode(&es) != nil || dec.Decode(new(any)) != io.EOF || len(es) > 512 || len(es) == 0 {
 		http.Error(w, "invalid batch", 400)
 		return
 	}
 	for _, e := range es {
-		if !valid(e.Project, e.Service) || e.At <= 0 || !allowed[e.Kind] {
+		if !valid(e.Project, e.Service) || e.At <= 0 || e.At > 253402300799999 || !allowed[e.Kind] ||
+			!validLevel(e.Level) || len(e.Trace) > 255 || len(e.Span) > 255 || len(e.Parent) > 255 ||
+			len(e.User) > 4096 || len(e.Resource) > 4096 || len(e.Name) > 4096 || len(e.Code) > 4096 || len(e.Function) > 4096 || len(e.Task) > 4096 || len(e.Agent) > 4096 {
 			http.Error(w, "unknown source", 400)
 			return
 		}
 	}
-	if err := write(es, r.Header.Get("X-Batch"), nil); err != nil {
+	if err := write(es, token, nil); err != nil {
 		log.Print(err)
 		http.Error(w, "busy", 503)
 		return

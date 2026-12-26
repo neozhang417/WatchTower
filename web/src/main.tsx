@@ -54,9 +54,16 @@ function App() {
     [detail, expand] = useState(0);
   const [hover, focus] = useState(-1),
     [back, setBack] = useState<{ view: View; page: number }[]>([]);
-  const [saved, save] = useState<Record<string, Record<string, View>>>(() =>
-    JSON.parse(localStorage.getItem("wt.rag.views") || "{}"),
-  );
+  const [saved, save] = useState<Record<string, Record<string, View>>>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem("wt.rag.views") || "{}");
+      if (stored && typeof stored === "object" && !Array.isArray(stored))
+        return stored;
+    } catch {
+      /* Ignore malformed browser state; the query remains usable. */
+    }
+    return {};
+  });
   const [showRules, toggle] = useState(false);
   const fixed = range === "custom";
   const from = fixed ? Date.parse(start) : clock - Number(range) * 60000,
@@ -471,7 +478,14 @@ function App() {
               value=""
               onChange={(e) => {
                 const key = e.target.value;
-                if (key) change(saved[project][key]);
+                const target = saved[project]?.[key];
+                if (
+                  key &&
+                  target?.kind === "log" &&
+                  target.tab === "log" &&
+                  target.filters
+                )
+                  change(target);
               }}
             >
               <option value="">已存监控项</option>

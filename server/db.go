@@ -31,6 +31,11 @@ func setup() error {
 	if cfg.Passwd == "" {
 		return errors.New("missing MySQL configuration")
 	}
+	return openStore(cfg)
+}
+
+func openStore(cfg *mysql.Config) error {
+	var err error
 	db, err = sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		return err

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type Fields struct {
@@ -208,7 +209,11 @@ func (c *Client) enqueue(e Event) {
 	}
 	e.Project, e.Service, e.At = c.cfg.Project, c.cfg.Service, time.Now().UnixMilli()
 	if len(e.Message) > 16384 {
-		e.Message = e.Message[:16384] + "…"
+		cut := 16384
+		for cut > 0 && !utf8.RuneStart(e.Message[cut]) {
+			cut--
+		}
+		e.Message = e.Message[:cut] + "…"
 	}
 	q := c.normal
 	if e.Failed || e.Level == "ERROR" {
@@ -293,36 +298,47 @@ func (c *Client) loop() {
 			}
 		}
 	}
+	// A single byte can occupy six bytes in JSON. Leave headroom for
+	// escaping and field names under the HTTP receiver's 8 MiB limit.
+	const maxRaw = 1 << 20
+	var raw int64
+	appendItem := func(e *Event) {
+		n := size(e) + int64(len(e.Project)+len(e.Service)+len(e.Kind)+len(e.Level))
+		if raw+n > maxRaw {
+			flush()
+			raw = 0
+		}
+		batch = append(batch, e)
+		raw += n
+		if len(batch) == cap(batch) {
+			flush()
+			raw = 0
+		}
+	}
 	for {
-		var e *Event
 		select {
-		case e = <-c.critical:
+		case e := <-c.critical:
+			appendItem(e)
 		default:
 			select {
-			case e = <-c.critical:
-			case e = <-c.normal:
+			case e := <-c.critical:
+				appendItem(e)
+			case e := <-c.normal:
+				appendItem(e)
 			case <-tick.C:
 				flush()
-				continue
+				raw = 0
 			case <-c.stop:
-				for len(c.normal)+len(c.critical) > 0 {
-					select {
-					case x := <-c.critical:
-						batch = append(batch, x)
-					case x := <-c.normal:
-						batch = append(batch, x)
-					}
-					if len(batch) == cap(batch) {
-						flush()
-					}
+				// Close excludes all further sends before signalling stop.
+				for len(c.critical) > 0 {
+					appendItem(<-c.critical)
+				}
+				for len(c.normal) > 0 {
+					appendItem(<-c.normal)
 				}
 				flush()
 				return
 			}
-		}
-		batch = append(batch, e)
-		if len(batch) == cap(batch) {
-			flush()
 		}
 	}
 }

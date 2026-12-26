@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"math"
 	"net/http"
 	"sort"
@@ -80,19 +81,23 @@ func num(s string) int64 { v, _ := strconv.ParseInt(s, 10, 64); return v }
 func query(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	p, k := q.Get("project"), q.Get("kind")
-	lo, hi := num(q.Get("from")), num(q.Get("to"))
-	if projects[p] == nil || !allowed[k] || lo < 0 || hi <= lo || hi-lo > int64(366*86400000) {
+	lo, errLo := strconv.ParseInt(q.Get("from"), 10, 64)
+	hi, errHi := strconv.ParseInt(q.Get("to"), 10, 64)
+	if errLo != nil || errHi != nil || hi > 253402300799999 || projects[p] == nil || !allowed[k] || lo < 0 || hi <= lo || hi-lo > int64(366*86400000) {
 		http.Error(w, "invalid query", 400)
 		return
 	}
-	rr := rules(p)
+	rr := []Rule{}
+	if k != "log" {
+		rr = rules(p)
+	}
 	ignored := map[Rule]bool{}
 	for _, x := range rr {
 		ignored[x] = true
 	}
 	scope := "project=? AND kind=? AND service='rag'"
-	where := scope + " AND at>=? AND at<?"
-	args := []any{p, k, lo, hi}
+	where := scope
+	args := []any{p, k}
 	for _, col := range []string{"service", "name", "level", "agent", "func", "user", "task", "resource", "code", "trace", "span", "parent"} {
 		if v := q.Get(col); v != "" {
 			where += " AND " + col + "=?"
@@ -112,8 +117,20 @@ func query(w http.ResponseWriter, r *http.Request) {
 	if q.Get("failed") == "1" {
 		where += " AND failed=1"
 	}
+	// Keep total, latest matching timestamp and page contents on one snapshot.
+	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	defer tx.Rollback()
 	var latest int64
-	db.QueryRowContext(r.Context(), "SELECT coalesce(max(at),0) FROM events WHERE "+scope, p, k).Scan(&latest)
+	if err := tx.QueryRowContext(r.Context(), "SELECT coalesce(max(at),0) FROM events WHERE "+where, args...).Scan(&latest); err != nil {
+		http.Error(w, "latest query failed", 500)
+		return
+	}
+	where += " AND at>=? AND at<?"
+	args = append(args, lo, hi)
 	page := num(q.Get("page"))
 	if page < 0 || page > 1000000 {
 		page = 0
@@ -135,14 +152,14 @@ func query(w http.ResponseWriter, r *http.Request) {
 	offset := page * 80
 	sql := "SELECT * FROM events WHERE " + where + " ORDER BY at DESC,id DESC"
 	if k == "log" {
-		if err := db.QueryRowContext(r.Context(), "SELECT count(*) FROM events WHERE "+where, args...).Scan(&total.Count); err != nil {
+		if err := tx.QueryRowContext(r.Context(), "SELECT count(*) FROM events WHERE "+where, args...).Scan(&total.Count); err != nil {
 			http.Error(w, "query failed", 500)
 			return
 		}
 		sql += " LIMIT 80 OFFSET ?"
 		args = append(args, offset)
 	}
-	res, err := db.QueryContext(r.Context(), sql, args...)
+	res, err := tx.QueryContext(r.Context(), sql, args...)
 	if err != nil {
 		http.Error(w, "query failed", 500)
 		return
@@ -179,6 +196,14 @@ func query(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.Err() != nil {
 		http.Error(w, "query interrupted", 500)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "read interrupted", 500)
+		return
+	}
+	if k == "log" {
+		reply(w, map[string]any{"total": total, "rows": rows, "groups": []Stats{}, "series": []Stats{}, "rules": rr, "latest": latest, "services": projects[p], "step": step})
 		return
 	}
 	total.finish()
