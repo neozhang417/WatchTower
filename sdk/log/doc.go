@@ -1,2 +1,2 @@
-// Package log is reserved for the Watchtower asynchronous logging SDK.
+// Package log provides asynchronous logging and call measurements for Watchtower.
 package log

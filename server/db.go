@@ -1,0 +1,53 @@
+package main
+
+import (
+	"database/sql"
+	"errors"
+	"github.com/go-sql-driver/mysql"
+	"os"
+	"strings"
+	"time"
+)
+
+func setup() error {
+	cfg := mysql.NewConfig()
+	cfg.User = "watchtower"
+	cfg.DBName = "watchtower"
+	cfg.Net = "tcp"
+	cfg.Addr = "127.0.0.1:3318"
+	cfg.Timeout = 3 * time.Second
+	cfg.ReadTimeout = 20 * time.Second
+	cfg.WriteTimeout = 10 * time.Second
+	cfg.InterpolateParams = true
+	buf, err := os.ReadFile("data/mysql.env")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(buf), "\n") {
+		if strings.HasPrefix(line, "WT_DB_PASSWORD=") {
+			cfg.Passwd = strings.TrimPrefix(line, "WT_DB_PASSWORD=")
+		}
+	}
+	if cfg.Passwd == "" {
+		return errors.New("missing MySQL configuration")
+	}
+	db, err = sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(8)
+	db.SetConnMaxLifetime(3 * time.Minute)
+	for _, s := range []string{
+		`events(id BIGINT PRIMARY KEY AUTO_INCREMENT,project VARCHAR(48),service VARCHAR(48),kind VARCHAR(24),at BIGINT,name TEXT,level VARCHAR(24),message MEDIUMTEXT,trace VARCHAR(255),span VARCHAR(255),parent VARCHAR(255),user TEXT,agent TEXT,func TEXT,resource TEXT,task TEXT,code TEXT,value DOUBLE,failed BOOLEAN,
+ INDEX bytime(project,kind,at DESC,id DESC), INDEX bytrace(project,trace), INDEX byservice(project,kind,service,at DESC,id DESC), INDEX bylevel(project,kind,level,at DESC,id DESC), INDEX expiry(at))`,
+		"batches(token VARCHAR(128) PRIMARY KEY,ts BIGINT,INDEX(ts))",
+		"offsets(file VARCHAR(512) PRIMARY KEY,inode BIGINT UNSIGNED,pos BIGINT,stamp BIGINT)",
+		"rules(project VARCHAR(48),service VARCHAR(48),name VARCHAR(384),code VARCHAR(128), PRIMARY KEY(project,service,name,code))",
+	} {
+		if _, err := db.Exec("CREATE TABLE IF NOT EXISTS " + s + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"); err != nil {
+			return err
+		}
+	}
+	return nil
+}

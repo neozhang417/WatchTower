@@ -1,23 +1,172 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
+
 	"log"
 	"net/http"
+	"os"
+	"regexp"
+	"strings"
 	"time"
+	wt "watchtower.local/sdk/log"
 )
 
+var db *sql.DB
+var projects = map[string][]string{"InterviewAgent": {"backend", "frontend"}, "ZTimer": {"gateway", "user", "xtimer"}}
+
+func valid(p, s string) bool {
+	for _, v := range projects[p] {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+var sensitive = regexp.MustCompile(`(?i)(password|passwd|authorization|cookie|secret|api[_-]?key|token|access[_-]?key|dsn|credential)["' ]*[:=]`)
+var dsn = regexp.MustCompile(`[^\s:]+:[^\s]+@(tcp|unix)\(|://[^/ ]+:[^/ ]+@|(?i)bearer\s`)
+
+func clean(s string) string {
+	if sensitive.MatchString(s) || dsn.MatchString(s) {
+		return "[敏感内容已隐藏]"
+	}
+	return strings.ToValidUTF8(s, "�")
+}
+func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if token != "" {
+		r, err := tx.Exec("INSERT IGNORE INTO batches VALUES(?,?)", token, time.Now().UnixMilli())
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n == 0 {
+			return nil
+		}
+	}
+	if len(events) > 0 {
+		args := make([]any, 0, 18*len(events))
+		for _, e := range events {
+			args = append(args, e.Project, e.Service, e.Kind, e.At, clean(e.Name), e.Level, clean(e.Message), e.Trace, e.Span, e.Parent, e.User, e.Agent, e.Function, e.Resource, e.Task, e.Code, e.Value, e.Failed)
+		}
+		vals := strings.TrimSuffix(strings.Repeat("(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
+		if _, err = tx.Exec("INSERT INTO events VALUES "+vals, args...); err != nil {
+			return err
+		}
+	}
+	if checkpoint != nil {
+		if err = checkpoint(tx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+func reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+func ingest(w http.ResponseWriter, r *http.Request) {
+	var es []wt.Event
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&es) != nil || len(es) > 512 || len(es) == 0 {
+		http.Error(w, "invalid batch", 400)
+		return
+	}
+	for _, e := range es {
+		if !valid(e.Project, e.Service) || e.At <= 0 || !allowed[e.Kind] {
+			http.Error(w, "unknown source", 400)
+			return
+		}
+	}
+	if err := write(es, r.Header.Get("X-Batch"), nil); err != nil {
+		log.Print(err)
+		http.Error(w, "busy", 503)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+var allowed = map[string]bool{"in": true, "out": true, "log": true, "metric": true, "function": true, "agent": true, "resource": true}
+
+type Rule struct{ Project, Service, Name, Code string }
+
+func rules(project string) []Rule {
+	a := []Rule{}
+	rows, err := db.Query("SELECT * FROM rules WHERE project=?", project)
+	if err != nil {
+		return a
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var x Rule
+		if rows.Scan(&x.Project, &x.Service, &x.Name, &x.Code) == nil {
+			a = append(a, x)
+		}
+	}
+	return a
+}
+func rule(w http.ResponseWriter, r *http.Request) {
+	var x Rule
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&x) != nil || !valid(x.Project, x.Service) || x.Name == "" || x.Code == "" {
+		http.Error(w, "invalid rule", 400)
+		return
+	}
+	q := "INSERT IGNORE INTO rules VALUES(?,?,?,?)"
+	if r.Method == "DELETE" {
+		q = "DELETE FROM rules WHERE project=? AND service=? AND name=? AND code=?"
+	}
+	if _, err := db.Exec(q, x.Project, x.Service, x.Name, x.Code); err != nil {
+		http.Error(w, "busy", 503)
+		return
+	}
+	reply(w, rules(x.Project))
+}
 func routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode([]string{"InterviewAgent", "ZTimer"})
+	m := http.NewServeMux()
+	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) { reply(w, []string{"InterviewAgent", "ZTimer"}) })
+	m.HandleFunc("POST /api/ingest", ingest)
+	m.HandleFunc("POST /api/rules", rule)
+	m.HandleFunc("DELETE /api/rules", rule)
+	m.HandleFunc("GET /api/query", query)
+	m.Handle("/", http.FileServer(http.Dir("web/dist")))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Host, "localhost:") && !strings.HasPrefix(r.Host, "127.0.0.1:") {
+			http.Error(w, "local only", 403)
+			return
+		}
+		if r.Method != "GET" && (strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/json" || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host)) {
+			http.Error(w, "invalid origin", 403)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		m.ServeHTTP(w, r)
 	})
-	mux.Handle("/", http.FileServer(http.Dir("web/dist")))
-	return mux
 }
 func main() {
-	s := http.Server{Addr: "127.0.0.1:8787", Handler: routes(), ReadHeaderTimeout: 5 * time.Second}
-	log.Println("http://localhost:8787")
+	os.MkdirAll("data", 0700)
+	if err := setup(); err != nil {
+		log.Fatal(err)
+	}
+	go func() {
+		for {
+			db.Exec("DELETE FROM events WHERE at<?", time.Now().AddDate(0, 0, -30).UnixMilli())
+			db.Exec("DELETE FROM batches WHERE ts<?", time.Now().Add(-24*time.Hour).UnixMilli())
+			time.Sleep(time.Hour)
+		}
+	}()
+	go collect()
+	go sample()
+	addr := "127.0.0.1:8787"
+	if os.Getenv("WT_PORT") == "8788" {
+		addr = "127.0.0.1:8788"
+	}
+	s := http.Server{Addr: addr, Handler: routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second}
+	fmt.Println("Watchtower", addr)
 	log.Fatal(s.ListenAndServe())
 }

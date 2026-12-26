@@ -1,0 +1,20 @@
+name: watchtower
+services:
+  mysql:
+    image: mysql:8.4
+    ports:
+      - "127.0.0.1:3318:3306"
+    environment:
+      MYSQL_DATABASE: watchtower
+      MYSQL_USER: watchtower
+      MYSQL_PASSWORD: ${WT_DB_PASSWORD:?run db.sh}
+      MYSQL_ROOT_PASSWORD: ${WT_ROOT_PASSWORD:?run db.sh}
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+volumes:
+  db:
