@@ -32,3 +32,14 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Watchtower local files
+!go.work
+node_modules/
+dist/
+bin/
+*.log
+*.pid
+.env*
+data/
+.idea/
