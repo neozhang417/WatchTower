@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fmt, time, minute, rate } from "./types";
 import type { Rule, Stats, Result, Row } from "./types";
+import LogSummary, { methods } from "./LogSummary";
 import Trend from "./Trend";
 import "./style.css";
 
@@ -24,7 +25,7 @@ const labels: Record<string, string> = {
   failed: "仅失败",
 };
 type Dict = Record<string, string>;
-type View = { tab: string; kind: string; group: string; filters: Dict };
+type View = { ascending?: boolean; tab: string; kind: string; group: string; filters: Dict };
 const initial = (tab: string): View => ({
   tab,
   kind: tab,
@@ -45,6 +46,7 @@ function App() {
     [clock, tick] = useState(when);
   const [start, setStart] = useState(minute(when() - 1800000)),
     [end, setEnd] = useState(minute(when() + 60000));
+  const [ceiling, freeze] = useState("");
   const [page, setPage] = useState(0),
     [live, follow] = useState(true);
   const [data, load] = useState<Result>(),
@@ -53,7 +55,7 @@ function App() {
     [text, input] = useState(""),
     [detail, expand] = useState(0);
   const [hover, focus] = useState(-1),
-    [back, setBack] = useState<{ view: View; page: number }[]>([]);
+    [back, setBack] = useState<{ view: View; page: number; clock: number; ceiling: string }[]>([]);
   const [saved, save] = useState<Record<string, Record<string, View>>>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem("wt.rag.views") || "{}");
@@ -70,6 +72,7 @@ function App() {
     to = fixed ? Date.parse(end) : clock;
   const ok = from < to && to - from <= 366 * 86400000;
   function reset() {
+    freeze("");
     setPage(0);
     expand(0);
     focus(-1);
@@ -79,9 +82,10 @@ function App() {
     tick(when());
   }
   function change(v: View, history = false) {
-    if (history) setBack((b) => [...b, { view, page }]);
+    if (history) setBack((b) => [...b, { view, page, clock, ceiling: data?.ceiling || "" }]);
     else setBack([]);
     reset();
+    if (history) tick(clock);
     setView(v);
     toggle(false);
   }
@@ -112,7 +116,7 @@ function App() {
     );
   }
   function goLogs(row: Row) {
-    change({ ...initial("log"), filters: { trace: row.Trace } }, true);
+    change({ ...initial("log"), ascending: true, filters: { trace: row.Trace } }, true);
   }
   function failures() {
     change({ ...view, group: "code", filters: { ...f, failed: "1" } }, true);
@@ -158,7 +162,7 @@ function App() {
   useEffect(() => {
     if (fixed || !live || page || detail) return;
     const timer = setInterval(() => {
-      if (!document.hidden) tick(when());
+      if (!document.hidden) { freeze(""); tick(when()); }
     }, 5000);
     return () => clearInterval(timer);
   }, [fixed, live, page, detail]);
@@ -173,6 +177,8 @@ function App() {
       from: String(from),
       to: String(to),
       page: String(page),
+      ceiling,
+      order: view.ascending ? "asc" : "desc",
     });
     fetch("/api/query?" + params, { signal: ctl.signal })
       .then((r) => {
@@ -189,9 +195,9 @@ function App() {
         if (!ctl.signal.aborted) fail("查询失败，请检查服务或缩短时间范围");
       });
     return () => ctl.abort();
-  }, [project, view, clock, range, start, end, page]);
+  }, [project, view, clock, range, start, end, page, ceiling]);
   const dims = log
-    ? ["func", "user", "trace", "code"]
+    ? ["func", "user", "trace", "code", "span", "parent", "agent", "task", "resource", "name"]
     : resource
       ? ["service", "resource"]
       : [
@@ -310,13 +316,13 @@ function App() {
                 checked={live}
                 onChange={(e) => {
                   follow(e.target.checked);
-                  tick(when());
+                  reset();
                 }}
               />{" "}
               5 秒刷新
             </label>
           )}
-          <button onClick={() => tick(when())}>刷新</button>
+          <button onClick={reset}>刷新</button>
         </div>
       </header>
       <nav>
@@ -340,6 +346,8 @@ function App() {
                   reset();
                   setView(v.view);
                   setPage(v.page);
+                  tick(v.clock);
+                  freeze(v.ceiling);
                   setBack(back.slice(0, -1));
                 }}
               >
@@ -366,10 +374,10 @@ function App() {
                 onChange={(e) => filter("func", e.target.value)}
               >
                 <option value="">全部检索方式</option>
-                <option value="BM25.Retrieve">BM25 关键词检索</option>
-                <option value="Milvus.RetrieveByUser">Milvus 用户检索</option>
-                <option value="Milvus.Retrieve">Milvus 向量检索</option>
-                <option value="RRF.Retrieve">RRF 融合</option>
+                {Object.entries(methods).map(([k, name]) => (
+                  <option key={k} value={k}>{name}</option>
+                ))}
+                {f.func && !Object.hasOwn(methods, f.func) && <option value={f.func}>{f.func}</option>}
               </select>
             ) : (
               <select
@@ -583,6 +591,7 @@ function App() {
                 </button>
               )}
             </div>
+            {log && total > 0 && <LogSummary data={data} to={to} select={filter} />}
             {call && (
               <section className="metrics">
                 {[
@@ -728,9 +737,16 @@ function App() {
                   {title} <small>{fmt(total)} 条</small>
                 </h3>
                 <div className="spacer" />
+                {log && (
+                  <button onClick={() => change({ ...view, ascending: !view.ascending }, true)}>
+                    {view.ascending ? "时间正序" : "时间倒序"}
+                  </button>
+                )}
                 <button
                   disabled={!page}
                   onClick={() => {
+                    freeze(data.ceiling);
+                    load(undefined);
                     setPage(page - 1);
                     expand(0);
                     document
@@ -746,6 +762,8 @@ function App() {
                 <button
                   disabled={(page + 1) * 80 >= total}
                   onClick={() => {
+                    freeze(data.ceiling);
+                    load(undefined);
                     setPage(page + 1);
                     expand(0);
                     document
@@ -768,7 +786,7 @@ function App() {
                     <thead>
                       <tr>
                         <th>时间</th>
-                        <th>服务</th>
+                        <th>{log ? "检索方式" : "服务"}</th>
                         <th>{log ? "级别" : call ? "结果" : "数值"}</th>
                         <th>
                           {log ? "日志正文" : call ? "接口 / 操作" : "指标"}
@@ -851,7 +869,7 @@ function RecordLine({
         <td>
           {time(e.At)}.{String(e.At % 1000).padStart(3, "0")}
         </td>
-        <td>{e.Service}</td>
+        <td>{log ? (Object.hasOwn(methods, e.Function) ? methods[e.Function] : e.Function || "—") : e.Service}</td>
         <td
           className={
             e.Failed || e.Level === "ERROR"
@@ -890,7 +908,7 @@ function RecordLine({
               下钻函数
             </button>
           )}
-          {!log && e.Trace && (
+          {e.Trace && e.Trace !== "[敏感内容已隐藏]" && (
             <button
               className="link"
               onClick={(ev) => {
@@ -898,7 +916,7 @@ function RecordLine({
                 goLogs(e);
               }}
             >
-              关联日志
+              {log ? "同链路日志" : "关联日志"}
             </button>
           )}
         </td>

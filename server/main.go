@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 	wt "watchtower.local/sdk/log"
@@ -26,24 +25,6 @@ func valid(p, s string) bool {
 	return false
 }
 
-var sensitive = regexp.MustCompile(`(?i)(password|passwd|authorization|cookie|secret|api[_-]?key|token|access[_-]?key|dsn|credential)["'\s]*[:=]`)
-var dsn = regexp.MustCompile(`[^\s:]+:[^\s]+@(tcp|unix)\(|://[^/ ]+:[^/ ]+@|(?i)bearer\s`)
-
-func clean(s string) string {
-	if sensitive.MatchString(s) || dsn.MatchString(s) {
-		return "[敏感内容已隐藏]"
-	}
-	return strings.ToValidUTF8(s, "�")
-}
-
-// Apply the same credential checks to indexed fields as to the log body.
-func redact(e *wt.Event) {
-	for _, field := range []*string{&e.Name, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code} {
-		if *field != "" {
-			*field = clean(*field)
-		}
-	}
-}
 func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -62,7 +43,7 @@ func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) erro
 	if len(events) > 0 {
 		args := make([]any, 0, 18*len(events))
 		for _, e := range events {
-			redact(&e)
+			e.Redact()
 			args = append(args, e.Project, e.Service, e.Kind, e.At, e.Name, e.Level, e.Message, e.Trace, e.Span, e.Parent, e.User, e.Agent, e.Function, e.Resource, e.Task, e.Code, e.Value, e.Failed)
 		}
 		vals := strings.TrimSuffix(strings.Repeat("(NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?),", len(events)), ",")
@@ -102,8 +83,7 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, e := range es {
 		if !valid(e.Project, e.Service) || e.At <= 0 || e.At > 253402300799999 || !allowed[e.Kind] ||
-			!validLevel(e.Level) || len(e.Trace) > 255 || len(e.Span) > 255 || len(e.Parent) > 255 ||
-			len(e.User) > 4096 || len(e.Resource) > 4096 || len(e.Name) > 4096 || len(e.Code) > 4096 || len(e.Function) > 4096 || len(e.Task) > 4096 || len(e.Agent) > 4096 {
+			!validLevel(e.Level) || !e.ValidFields() {
 			http.Error(w, "unknown source", 400)
 			return
 		}

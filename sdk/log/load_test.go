@@ -68,3 +68,61 @@ func TestBurst(t *testing.T) {
 		})
 	}
 }
+
+// TestRequestLatency measures a synthetic in-process handler, excluding network
+// round trips to a real business service. Three log calls per request.
+func TestRequestLatency(t *testing.T) {
+	if os.Getenv("WT_LOAD") != "1" {
+		t.Skip()
+	}
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body); w.WriteHeader(204) }))
+	defer sink.Close()
+	offline := httptest.NewServer(http.NotFoundHandler())
+	offline.Close()
+	for _, mode := range []string{"baseline", "slog-discard", "http", "offline"} {
+		t.Run(mode, func(t *testing.T) {
+			endpoint := sink.URL
+			if mode == "offline" {
+				endpoint = offline.URL
+			}
+			c := New(Config{Endpoint: endpoint, LogsOnly: true})
+			logger := c.FromContext(context.Background())
+			base := slog.New(slog.NewJSONHandler(io.Discard, nil))
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for i := 0; i < 3; i++ {
+					switch mode {
+					case "baseline":
+					case "slog-discard":
+						base.Info(fmt.Sprintf("retrieval stage %d", i))
+					default:
+						logger.Infof("retrieval stage %d", i)
+					}
+				}
+				w.WriteHeader(204)
+			})
+			const workers, each = 16, 500
+			samples := make([]time.Duration, workers*each)
+			var wg sync.WaitGroup
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func(index int) {
+					defer wg.Done()
+					req := httptest.NewRequest("GET", "/local", nil)
+					for j := 0; j < each; j++ {
+						w := httptest.NewRecorder()
+						start := time.Now()
+						handler.ServeHTTP(w, req)
+						samples[index*each+j] = time.Since(start)
+					}
+				}(i)
+			}
+			wg.Wait()
+			c.Close()
+			sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+			t.Logf("requests=%d handler_p99=%s dropped=%d", len(samples), samples[len(samples)*99/100-1], c.Dropped())
+			if mode == "offline" && c.Dropped() != uint64(len(samples)*3) || mode == "http" && c.Dropped() != 0 {
+				t.Fatal("unexpected delivery count")
+			}
+		})
+	}
+}

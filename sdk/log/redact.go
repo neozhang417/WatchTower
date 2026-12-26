@@ -1,0 +1,33 @@
+package log
+
+import (
+	"regexp"
+	"strings"
+)
+
+var sensitive = regexp.MustCompile(`(?i)(password|passwd|authorization|cookie|secret|api[_-]?key|token|access[_-]?key|dsn|credential|resume(?:[_-]?(?:text|content|raw))?|简历(?:原文|内容)?)["'\s]*[:=：]`)
+var dsn = regexp.MustCompile(`[^\s:]+:[^\s]+@(tcp|unix)\(|://[^/ ]+:[^/ ]+@|(?i)bearer\s`)
+
+// Redact masks common credential patterns and labelled resume content.
+func Redact(s string) string {
+	if (strings.ContainsAny(s, ":=：") && sensitive.MatchString(s)) ||
+		((strings.Contains(s, "@") || strings.ContainsAny(s, "bB")) && dsn.MatchString(s)) {
+		return "[敏感内容已隐藏]"
+	}
+	return strings.ToValidUTF8(s, "�")
+}
+
+// Redact checks both indexed fields and the log body.
+func (e *Event) Redact() {
+	for _, field := range []*string{&e.Name, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code} {
+		if *field != "" {
+			*field = Redact(*field)
+		}
+	}
+}
+
+// ValidFields enforces the byte limits shared by sender and receiver.
+func (e *Event) ValidFields() bool {
+	return !(len(e.Trace) > 255 || len(e.Span) > 255 || len(e.Parent) > 255 ||
+		len(e.User) > 4096 || len(e.Resource) > 4096 || len(e.Name) > 4096 || len(e.Code) > 4096 || len(e.Function) > 4096 || len(e.Task) > 4096 || len(e.Agent) > 4096)
+}

@@ -21,7 +21,7 @@ func TestParse(t *testing.T) {
 	if e.User != "12" || e.Task != "9" || e.Level != "ERROR" || e.At == 0 {
 		t.Fatal(e)
 	}
-	if clean("token=private") != "[敏感内容已隐藏]" {
+	if wt.Redact("token=private") != "[敏感内容已隐藏]" {
 		t.Fatal("redaction")
 	}
 }

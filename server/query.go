@@ -124,6 +124,20 @@ func query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	var ceiling int64
+	if raw := q.Get("ceiling"); raw != "" {
+		var parseErr error
+		ceiling, parseErr = strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || ceiling < 0 {
+			http.Error(w, "invalid ceiling", 400)
+			return
+		}
+	} else if err := tx.QueryRowContext(r.Context(), "SELECT COALESCE(MAX(id),0) FROM events").Scan(&ceiling); err != nil {
+		http.Error(w, "snapshot failed", 500)
+		return
+	}
+	where += " AND id<=?"
+	args = append(args, ceiling)
 	var latest int64
 	if err := tx.QueryRowContext(r.Context(), "SELECT coalesce(max(at),0) FROM events WHERE "+where, args...).Scan(&latest); err != nil {
 		http.Error(w, "latest query failed", 500)
@@ -150,12 +164,18 @@ func query(w http.ResponseWriter, r *http.Request) {
 		step = 60000
 	}
 	offset := page * 80
+	var summary logSummary
 	sql := "SELECT * FROM events WHERE " + where + " ORDER BY at DESC,id DESC"
 	if k == "log" {
-		if err := tx.QueryRowContext(r.Context(), "SELECT count(*) FROM events WHERE "+where, args...).Scan(&total.Count); err != nil {
-			http.Error(w, "query failed", 500)
+		if q.Get("order") == "asc" {
+			sql = "SELECT * FROM events WHERE " + where + " ORDER BY at ASC,id ASC"
+		}
+		summary, err = summarize(r.Context(), tx, where, args, lo, hi, step)
+		if err != nil {
+			http.Error(w, "summary failed", 500)
 			return
 		}
+		total.Count = summary.Count
 		sql += " LIMIT 80 OFFSET ?"
 		args = append(args, offset)
 	}
@@ -203,7 +223,7 @@ func query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if k == "log" {
-		reply(w, map[string]any{"total": total, "rows": rows, "groups": []Stats{}, "series": []Stats{}, "rules": rr, "latest": latest, "services": projects[p], "step": step})
+		reply(w, map[string]any{"total": total, "rows": rows, "ceiling": strconv.FormatInt(ceiling, 10), "summary": summary, "groups": []Stats{}, "series": []Stats{}, "rules": rr, "latest": latest, "services": projects[p], "step": step})
 		return
 	}
 	total.finish()

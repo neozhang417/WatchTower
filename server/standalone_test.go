@@ -74,9 +74,11 @@ func send(t *testing.T, es []wt.Event, key string, want int) {
 }
 
 type output struct {
-	Total  Stats
-	Rows   []Row
-	Latest int64
+	Summary logSummary
+	Ceiling string
+	Total   Stats
+	Rows    []Row
+	Latest  int64
 }
 
 func logs(t *testing.T, lo, hi int64, query string) output {
@@ -247,5 +249,79 @@ func TestBrowser(t *testing.T) {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLogSummaryAndLateArrival(t *testing.T) {
+	isolatedStore(t)
+	batch := make([]wt.Event, 81)
+	for i := range batch {
+		batch[i] = event(1000, fmt.Sprint(i))
+	}
+	batch[0].Level = "WARN"
+	batch[1].Function = "unknown"
+	batch[80].At = 21000
+	batch[80].Level = "ERROR"
+	batch[80].Function = "RRF.Retrieve"
+	send(t, batch, "initial", 204)
+	d := logs(t, 1000, 31000, "")
+	s := d.Summary
+	if len(s.Timeline) != 3 || s.Timeline[0].Warnings != 1 || s.Timeline[1].Count != 0 || s.Timeline[2].Errors != 1 || s.Methods["BM25.Retrieve"] != 79 || s.Methods[""] != 1 || s.Levels["INFO"] != 79 || s.Count != 81 {
+		t.Fatal(s)
+	}
+	send(t, []wt.Event{event(15000, "late")}, "late", 204)
+	second := logs(t, 1000, 31000, "page=1&ceiling="+d.Ceiling)
+	if second.Total.Count != 81 || len(second.Rows) != 1 || second.Rows[0].Message != "0" {
+		t.Fatal(second)
+	}
+	asc := logs(t, 1000, 31000, "order=asc&trace=standalone")
+	if asc.Total.Count != 82 || asc.Rows[0].Message != "0" || asc.Rows[79].Message != "79" {
+		t.Fatal(asc)
+	}
+	filtered := logs(t, 1000, 31000, "level=ERROR")
+	if filtered.Summary.Count != 1 || filtered.Summary.Methods["RRF.Retrieve"] != 1 {
+		t.Fatal(filtered)
+	}
+}
+
+func TestLocalRequestTrace(t *testing.T) {
+	isolatedStore(t)
+	srv := httptest.NewServer(routes())
+	defer srv.Close()
+	t.Setenv("WATCHTOWER_URL", srv.URL)
+	t.Setenv("WATCHTOWER_LEVEL", "INFO")
+	t.Setenv("WATCHTOWER_LOCAL_LEVEL", "OFF")
+	closeSDK := wt.Init("InterviewAgent", "rag")
+	handler := wt.HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, done := wt.Start(r.Context(), "function", "BM25.Retrieve")
+		wt.FromContext(ctx).Infof("local fixture")
+		wt.Metric(ctx, "hits", 2)
+		done(wt.Code("TIMEOUT"))
+	}))
+	req := httptest.NewRequest("GET", "/local-test", nil)
+	trace := strings.Repeat("a", 24)
+	parent := strings.Repeat("b", 24)
+	req.Header.Set("X-Watchtower-Trace", trace)
+	req.Header.Set("X-Watchtower-Parent", parent)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	closeSDK()
+	now := time.Now().UnixMilli()
+	d := logs(t, now-60000, now+1, "trace="+trace)
+	if len(d.Rows) != 3 {
+		t.Fatal(d)
+	}
+	var root, child, entry Row
+	for _, e := range d.Rows {
+		switch {
+		case e.Parent == parent:
+			root = e
+		case e.Code == "TIMEOUT":
+			child = e
+		case e.Message == "local fixture":
+			entry = e
+		}
+	}
+	if root.Span == "" || child.Parent != root.Span || entry.Span == "" || entry.Span != child.Span || child.Level != "ERROR" {
+		t.Fatal(d)
 	}
 }

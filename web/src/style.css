@@ -308,3 +308,27 @@ pre {
     font-size: 13px;
   }
 }
+.log-summary {
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.log-summary button { padding: 3px 8px; }
+.histogram {
+  display: flex;
+  height: 62px;
+  border-bottom: 1px solid #cad5e0;
+  background: linear-gradient(#e9eef3 1px, transparent 1px) 0 0 / 100% 50%;
+  margin: 12px 0 8px;
+}
+.histogram div {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 0 1px;
+}
+.histogram div:hover { background: #e6f0fa; }
+.histogram i { background: #548bc4; min-height: 1px; }
+.histogram .band-0 { background: #bd3928; }
+.histogram .band-1 { background: #d49229; }

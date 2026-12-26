@@ -28,25 +28,28 @@ type Event struct {
 	Failed                                       bool
 }
 type Config struct {
+	// LogsOnly keeps span context and completion logs without sending measurements.
+	LogsOnly                                      bool
 	Project, Service, Endpoint, Level, LocalLevel string
 	Capacity                                      int
 }
 type Client struct {
-	cfg              Config
-	normal, critical chan *Event
-	fallback         chan string
-	stop, done       chan struct{}
-	mu               sync.RWMutex
-	closed           bool
-	dropped          atomic.Uint64
-	queuedBytes      atomic.Int64
-	http             *http.Client
+	cfg                   Config
+	remoteRank, localRank int
+	normal, critical      chan *Event
+	fallback              chan string
+	stop, done            chan struct{}
+	mu                    sync.RWMutex
+	closed                bool
+	dropped               atomic.Uint64
+	queuedBytes           atomic.Int64
+	http                  *http.Client
 }
 
 var global atomic.Pointer[Client]
 
 func Init(project, service string) func() {
-	c := New(Config{Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
+	c := New(Config{LogsOnly: true, Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
 	global.Store(c)
 	return func() { global.CompareAndSwap(c, nil); c.Close() }
 }
@@ -63,7 +66,7 @@ func New(cfg Config) *Client {
 	if cfg.LocalLevel == "" {
 		cfg.LocalLevel = "OFF"
 	}
-	c := &Client{cfg: cfg, fallback: make(chan string, 64), normal: make(chan *Event, cfg.Capacity), critical: make(chan *Event, 256), stop: make(chan struct{}), done: make(chan struct{}), http: &http.Client{Timeout: 650 * time.Millisecond}}
+	c := &Client{cfg: cfg, remoteRank: rank(cfg.Level), localRank: rank(cfg.LocalLevel), fallback: make(chan string, 64), normal: make(chan *Event, cfg.Capacity), critical: make(chan *Event, 256), stop: make(chan struct{}), done: make(chan struct{}), http: &http.Client{Timeout: 650 * time.Millisecond}}
 	go func() {
 		for {
 			select {
@@ -125,8 +128,12 @@ func (l Logger) Write(level, format string, args ...any) {
 	if l.c == nil {
 		return
 	}
+	level = strings.ToUpper(level)
+	if level != "DEBUG" && level != "INFO" && level != "WARN" && level != "ERROR" {
+		return
+	}
 	r := rank(level)
-	remote, local := r >= rank(l.c.cfg.Level), r >= rank(l.c.cfg.LocalLevel)
+	remote, local := r >= l.c.remoteRank && l.c.cfg.Endpoint != "off", r >= l.c.localRank
 	if !remote && !local {
 		return
 	}
@@ -135,7 +142,7 @@ func (l Logger) Write(level, format string, args ...any) {
 		msg = fmt.Sprintf(format, args...)
 	}
 	if local {
-		fmt.Fprintln(os.Stderr, "[watchtower]", level, msg)
+		fmt.Fprintln(os.Stderr, "[watchtower]", level, Redact(msg))
 	}
 	if remote {
 		l.c.enqueue(Event{Fields: l.f, Kind: "log", Level: level, Message: msg})
@@ -182,9 +189,15 @@ func Start(ctx context.Context, kind, name string) (context.Context, func(error)
 		if err != nil {
 			e.Level = "ERROR"
 		}
-		if rank(e.Level) >= rank(c.cfg.Level) {
+		r := rank(e.Level)
+		if r >= c.remoteRank || r >= c.localRank {
 			e.Message = fmt.Sprintf("%s %s %.2f ms", kind, name, e.Value)
-			c.enqueue(e)
+			if r >= c.localRank {
+				fmt.Fprintln(os.Stderr, "[watchtower]", e.Level, Redact(e.Message))
+			}
+			if r >= c.remoteRank {
+				c.enqueue(e)
+			}
 		}
 	}
 }
@@ -204,7 +217,14 @@ func (c *Client) release(e *Event) {
 	pool.Put(e)
 }
 func (c *Client) enqueue(e Event) {
-	if c.cfg.Endpoint == "off" {
+	if c.cfg.Endpoint == "off" || (c.cfg.LogsOnly && e.Kind != "log") {
+		return
+	}
+	// Validate each record before batching so one invalid context cannot
+	// cause the receiver to reject hundreds of unrelated messages.
+	e.Redact()
+	if !e.ValidFields() {
+		c.dropped.Add(1)
 		return
 	}
 	e.Project, e.Service, e.At = c.cfg.Project, c.cfg.Service, time.Now().UnixMilli()
@@ -241,7 +261,7 @@ func (c *Client) enqueue(e Event) {
 		}
 	}
 	c.dropped.Add(1)
-	if e.Level == "ERROR" && rank(c.cfg.LocalLevel) > 3 {
+	if e.Level == "ERROR" && c.localRank > 3 {
 		select {
 		case c.fallback <- e.Message:
 		default:
@@ -293,7 +313,7 @@ func (c *Client) loop() {
 		}
 		c.dropped.Add(uint64(len(batch)))
 		for _, e := range batch {
-			if e.Level == "ERROR" && rank(c.cfg.LocalLevel) > 3 {
+			if e.Level == "ERROR" && c.localRank > 3 {
 				fmt.Fprintln(os.Stderr, "[watchtower] ERROR", e.Message)
 			}
 		}

@@ -33,6 +33,12 @@ export type Row = Rule & {
   Value: number;
 };
 export type Result = {
+  ceiling: string;
+  summary: {
+    Levels: Record<string, number>;
+    Methods: Record<string, number>;
+    Timeline: { At: number; Count: number; Errors: number; Warnings: number }[];
+  };
   services: string[];
   total: Stats;
   rows: Row[] | null;

@@ -60,3 +60,40 @@ func TestUnicodeBoundary(t *testing.T) {
 		t.Error("no record")
 	}
 }
+
+func TestRedactionAndBatchIsolation(t *testing.T) {
+	for _, s := range []string{"token=fixture", "Bearer fixture", "简历原文：fixture", `{"resume_text":"fixture"}`, "user:fixture@tcp(host)"} {
+		if Redact(s) != "[敏感内容已隐藏]" {
+			t.Error("unmasked fixture")
+		}
+	}
+	received := make(chan []Event, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var batch []Event
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+			t.Error(err)
+		}
+		received <- batch
+	}))
+	defer server.Close()
+	c := New(Config{Endpoint: server.URL})
+	c.FromContext(With(context.Background(), Fields{Trace: strings.Repeat("x", 256)})).Infof("invalid")
+	c.FromContext(With(context.Background(), Fields{User: "password=fixture"})).Write("info", "token=%s", "fixture")
+	c.Close()
+	if c.Dropped() != 1 || len(received) != 1 {
+		t.Fatal(c.Dropped(), len(received))
+	}
+	events := <-received
+	if len(events) != 1 || events[0].Message != "[敏感内容已隐藏]" || events[0].User != "[敏感内容已隐藏]" || events[0].Level != "INFO" {
+		t.Fatal("unexpected wire record")
+	}
+}
+
+func TestDisabledAllocations(t *testing.T) {
+	c := New(Config{Level: "INFO"})
+	defer c.Close()
+	l := c.FromContext(context.Background())
+	if n := testing.AllocsPerRun(1000, func() { l.Debugf("hits=%d", 3) }); n != 0 {
+		t.Fatal(n)
+	}
+}

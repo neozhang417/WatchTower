@@ -73,6 +73,9 @@ const assert = require("node:assert/strict");
     ]);
     await matches("检索超时"); // Automatic refresh from the empty state.
     assert.equal(await p.locator(".events tbody tr").count(), 80);
+    await btn("ERROR 1").waitFor();
+    await btn("BM25 关键词检索 84").waitFor();
+    await send([{Message: "late arrival", At: now + 90, Trace: "late"}]);
     await btn("下一页").click();
     await matches(/^fixture 0$/);
     assert.equal(await p.locator(".events tbody tr").count(), 6);
@@ -84,6 +87,14 @@ const assert = require("node:assert/strict");
     await matches("命中 0 条");
     await label("关键词").fill("命中 6");
     await label("关键词").press("Enter");
+    await matches("命中 6 条");
+    assert.equal(await p.locator(".events tbody tr").count(), 1);
+    await btn("同链路日志").click();
+    await matches("BM25 开始检索");
+    await btn("时间正序").waitFor();
+    assert.deepEqual(await p.locator(".events .msg").allTextContents(),
+      ["BM25 开始检索", "BM25 命中 6 条"]);
+    await btn("← 返回").click();
     await matches("命中 6 条");
     assert.equal(await p.locator(".events tbody tr").count(), 1);
     await btn("详情").click();
@@ -121,6 +132,11 @@ const assert = require("node:assert/strict");
     await btn("重置").click();
     await label("时间范围").selectOption("60");
     await matches("命中 6 条");
+    await btn("ERROR 1").click();
+    await matches("检索超时");
+    assert.equal(await label("日志级别").inputValue(), "ERROR");
+    await btn("← 返回").click();
+    await matches("late arrival");
     assert.deepEqual(errors, []);
     console.log(
       "Browser OK: empty → live, 86 rows, pagination, method, level, text, trace, saved view, code, time",
