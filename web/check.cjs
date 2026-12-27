@@ -271,9 +271,88 @@ const assert = require("node:assert/strict");
     await nodes.first().waitFor();
     await btn("← 返回").click();
     await matches("snapshot 1");
+    await p.locator(".advanced summary").click();
+    await label("查询表达式").fill(
+      'payload.hits[0].id="doc-1" AND level=DEBUG',
+    );
+    await btn("应用表达式").click();
+    await matches("snapshot 1");
+    await btn("详情").click();
+    await btn("前后各 50 条").click();
+    await p.locator(".detail .scroll pre").first().waitFor();
+    const session = { Session: "demo-session", Round: 1 };
+    await send(
+      [
+        {
+          Kind: "llm",
+          Name: "demo-model",
+          Trace: "demo-agent",
+          Span: "root",
+          Value: 100,
+          Extra: {
+            ...session,
+            Payload: {
+              Model: "demo-model",
+              Input: 1000,
+              Output: 200,
+              Millis: 100,
+              TTFT: 20,
+              InputPrice: 2,
+              OutputPrice: 4,
+            },
+          },
+        },
+        {
+          Kind: "rag",
+          Name: "mixed",
+          Trace: "demo-agent",
+          Span: "leaf",
+          Value: 3,
+          Extra: {
+            ...session,
+            Payload: {
+              Millis: 3,
+              Candidates: [
+                {
+                  ID: "doc-demo",
+                  Vector: 2,
+                  Fused: 1,
+                  Score: 0.95,
+                  Selected: true,
+                },
+              ],
+            },
+          },
+        },
+        { Kind: "resource", Name: "Goroutines", Resource: "local", Value: 5 },
+      ],
+      Date.now() - 100,
+    );
+    await btn("AI 分析").click();
+    await p.getByText("demo-session", { exact: true }).first().waitFor();
+    await btn("回放本轮").click();
+    await p.locator(".turn").first().waitFor();
+    await btn("关闭回放").click();
+    await btn("demo-agent").click();
+    await p.locator(".waterfall button").first().click();
+    await btn("← 返回").click();
+    await label("分析类型").selectOption("rag");
+    await p.getByText("doc-demo", { exact: true }).waitFor();
+    await label("分析类型").selectOption("llm");
+    await p.getByText("demo-model", { exact: true }).waitFor();
+    assert.equal(await p.getByText("0.002800", { exact: true }).count(), 2);
+    await btn("运行监控").click();
+    await p.getByText("Goroutines", { exact: true }).waitFor();
+    await btn("告警管理").click();
+    await btn("新增规则").click();
+    await btn("静默 30 分钟").click();
+    await btn("解除静默").waitFor();
+    p.once("dialog", (d) => d.accept());
+    await btn("删除规则").click();
+    await p.getByText("暂无告警规则").waitFor();
     assert.deepEqual(errors, []);
     console.log(
-      "Browser OK: six tabs, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
+      "Browser OK: nine tabs, alerts, AI analysis, runtime, advanced filters, waterfall, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
     );
   } finally {
     await browser.close();

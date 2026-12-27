@@ -8,6 +8,9 @@ if ! command -v npm >/dev/null && [ -f "$HOME/.nvm/nvm.sh" ]; then
 fi
 go test -race -count=1 ./server/... ./sdk/...
 go vet ./server/... ./sdk/...
+if [[ "${WT_ADAPTERS:-0}" == 1 ]]; then
+  (cd sdk/adapters && export GOWORK=off && go test -race -count=1 ./... && go vet ./...)
+fi
 (cd web && npm ci --prefer-offline --no-audit --no-fund && npm run build)
 umask 077
 export MYSQL_PASSWORD="$(openssl rand -hex 24)"

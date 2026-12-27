@@ -21,17 +21,7 @@ func (l Logger) enabled(level string) (bool, bool) {
 	r := rank(level)
 	remote := r >= l.c.remoteRank
 	if !remote && level == "DEBUG" && l.c.remoteRank < 9 {
-		if rules := l.c.debug.Load(); rules != nil {
-			now := time.Now().UnixMilli()
-			for _, rule := range *rules {
-				if rule.Project == l.c.cfg.Project && rule.Service == l.c.cfg.Service && rule.Expires > now &&
-					(rule.User != "" || rule.Agent != "" || rule.Function != "") &&
-					(rule.User == "" || rule.User == l.f.User) && (rule.Agent == "" || rule.Agent == l.f.Agent) && (rule.Function == "" || rule.Function == l.f.Function) {
-					remote = true
-					break
-				}
-			}
-		}
+		remote = l.c.matches(l.f) || l.f.tail != nil
 	}
 	return remote && l.c.cfg.Endpoint != "off", r >= l.c.localRank
 }
@@ -80,4 +70,18 @@ func (c *Client) pollDebug() {
 		case <-tick.C:
 		}
 	}
+}
+
+func (c *Client) matches(f Fields) bool {
+	if rules := c.debug.Load(); rules != nil {
+		now := time.Now().UnixMilli()
+		for _, rule := range *rules {
+			if rule.Project == c.cfg.Project && rule.Service == c.cfg.Service && rule.Expires > now &&
+				(rule.User != "" || rule.Agent != "" || rule.Function != "") &&
+				(rule.User == "" || rule.User == f.User) && (rule.Agent == "" || rule.Agent == f.Agent) && (rule.Function == "" || rule.Function == f.Function) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -28,6 +28,10 @@ func valid(p, s string) bool {
 }
 
 func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) error {
+	return persist(events, token, checkpoint, false)
+}
+func persist(events []wt.Event, token string, checkpoint func(*sql.Tx) error, external bool) error {
+	defer writes.observe(time.Now())
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -63,6 +67,9 @@ func write(events []wt.Event, token string, checkpoint func(*sql.Tx) error) erro
 		}
 	}
 	err = tx.Commit()
+	if err == nil && external {
+		inserted.Add(uint64(len(events)))
+	}
 	for _, e := range events {
 		if e.Kind == "log" {
 			invalidateSummaries()
@@ -105,12 +112,14 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 			e.Extra.Payload = data
 		}
 		if !valid(e.Project, e.Service) || e.At <= 0 || e.At > 253402300799999 || !allowed[e.Kind] ||
-			(e.Kind == "log" && !validLevel(e.Level)) || !e.ValidFields() {
+			(e.Kind == "log" && !validLevel(e.Level)) || !e.ValidFields() || !e.ValidAnalysis() {
 			http.Error(w, "unknown source", 400)
 			return
 		}
 	}
-	if err := write(es, token, nil); err != nil {
+	received.Add(uint64(len(es)))
+	if err := persist(es, token, nil, true); err != nil {
+		writeFailures.Add(1)
 		log.Print(err)
 		http.Error(w, "busy", 503)
 		return
@@ -118,7 +127,7 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-var allowed = map[string]bool{"in": true, "agent": true, "function": true, "out": true, "metric": true, "resource": true, "log": true}
+var allowed = map[string]bool{"rag": true, "llm": true, "in": true, "agent": true, "function": true, "out": true, "metric": true, "resource": true, "log": true}
 
 type Rule struct{ Project, Service, Name, Code string }
 
@@ -195,7 +204,12 @@ func routes() http.Handler {
 	for _, method := range []string{"GET", "POST", "DELETE"} {
 		m.HandleFunc(method+" /api/debug", debug.serve)
 	}
+	for _, method := range []string{"GET", "POST", "PATCH", "DELETE"} {
+		m.HandleFunc(method+" /api/alerts", alerts)
+	}
+	m.HandleFunc("GET /api/analysis", analysis)
 	m.HandleFunc("GET /api/traces", traces)
+	m.HandleFunc("GET /api/context", surrounding)
 	m.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		names := make([]string, 0, len(projects))
 		for p := range projects {
@@ -221,6 +235,9 @@ func routes() http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/") {
+			defer queries.observe(time.Now())
+		}
 		m.ServeHTTP(w, r)
 	})
 }
@@ -250,12 +267,14 @@ func main() {
 		for {
 			db.Exec("DELETE FROM events WHERE at<?", time.Now().AddDate(0, 0, -30).UnixMilli())
 			invalidateSummaries()
+			db.Exec("DELETE FROM alarm_history WHERE at<?", time.Now().AddDate(0, 0, -30).UnixMilli())
 			db.Exec("DELETE FROM batches WHERE ts<?", time.Now().Add(-24*time.Hour).UnixMilli())
 			time.Sleep(time.Hour)
 		}
 	}()
 
 	go sample()
+	go watchAlerts()
 	addr := "127.0.0.1:8787"
 	if os.Getenv("WT_PORT") == "8788" {
 		addr = "127.0.0.1:8788"

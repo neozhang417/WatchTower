@@ -20,6 +20,9 @@ export type Rule = {
 export type Row = Rule & {
   Kind: string;
   Extra?: {
+    Session?: string;
+    Round?: number;
+    Started?: number;
     Payload?: unknown;
     Phase?: string;
     Tags?: Record<string, string>;

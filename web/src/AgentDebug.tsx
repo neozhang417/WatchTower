@@ -154,7 +154,7 @@ function tree(rows: Row[]) {
       node = { key, row, logs: [], depth: 0, missing: false };
       nodes.set(key, node);
     }
-    if (row.Kind === "log") node.logs.push(row);
+    if (["log", "rag", "llm"].includes(row.Kind)) node.logs.push(row);
     else node.row = row;
   }
   const children = new Map<string, Node[]>(),
@@ -196,6 +196,79 @@ export function Payload({ row }: { row: Row }) {
   );
 }
 
+function Waterfall({
+  nodes,
+  select,
+}: {
+  nodes: Node[];
+  select: (s: string) => void;
+}) {
+  const spans = nodes
+    .filter((n) => ["in", "out", "function", "agent"].includes(n.row.Kind))
+    .map((n) => {
+      const start = n.row.Extra?.Started || n.row.At - n.row.Value;
+      return { ...n, start, end: start + n.row.Value };
+    });
+  if (!spans.length) return null;
+  const min = Math.min(...spans.map((s) => s.start)),
+    max = Math.max(...spans.map((s) => s.end)),
+    range = Math.max(1, max - min);
+  const slow = Math.max(...spans.map((s) => s.row.Value));
+  return (
+    <section className="scroll waterfall">
+      <h3>
+        时间瀑布{" "}
+        <small>
+          0 — {fmt(max - min)} ms · 蓝色为调用，橙色为最慢，红色为失败 · 耗时 /
+          自身耗时
+        </small>
+      </h3>
+      {spans.map((s) => {
+        const children = spans
+          .filter((c) => c.row.Parent === s.key && s.key && s.key !== c.key)
+          .sort((a, b) => a.start - b.start);
+        let cursor = s.start,
+          covered = 0;
+        for (const c of children) {
+          covered += Math.max(
+            0,
+            Math.min(c.end, s.end) - Math.max(cursor, c.start),
+          );
+          cursor = Math.max(cursor, c.end);
+        }
+        const own = Math.max(0, s.row.Value - covered);
+        return (
+          <button
+            key={s.key}
+            onClick={() => select(s.key)}
+            title={time(s.start) + " · 起点 +" + fmt(s.start - min) + " ms"}
+          >
+            <span style={{ paddingLeft: s.depth * 12 }}>
+              {s.row.Name || s.key}
+            </span>
+            <i>
+              <b
+                style={{
+                  left: (100 * (s.start - min)) / range + "%",
+                  width: (100 * s.row.Value) / range + "%",
+                  background: s.row.Failed
+                    ? "#ba392a"
+                    : s.row.Value === slow
+                      ? "#b97916"
+                      : "#3a7fc0",
+                }}
+              />
+            </i>
+            <span>
+              {fmt(s.row.Value)} / {fmt(own)} ms
+            </span>
+          </button>
+        );
+      })}
+    </section>
+  );
+}
+
 function Inspector({ detail, span }: { detail: Detail; span?: string }) {
   const nodes = useMemo(() => tree(detail.rows), [detail]);
   const [selected, pick] = useState<string | undefined>(span);
@@ -211,6 +284,13 @@ function Inspector({ detail, span }: { detail: Detail; span?: string }) {
           数据达到展示上限，调用树可能不完整。请缩小时间范围。
         </p>
       )}
+      <Waterfall
+        nodes={nodes}
+        select={(k) => {
+          pick(k);
+          show("");
+        }}
+      />
       <section className="trace-grid">
         <div>
           <h3>
@@ -298,7 +378,9 @@ function Inspector({ detail, span }: { detail: Detail; span?: string }) {
             .map((log) => (
               <article key={log.ID}>
                 <div className="line">
-                  <b>{phases[log.Extra?.Phase || ""] || log.Level}</b>
+                  <b>
+                    {phases[log.Extra?.Phase || ""] || log.Level || log.Kind}
+                  </b>
                   <small>
                     {time(log.At).slice(11)}.
                     {String(log.At % 1000).padStart(3, "0")}

@@ -144,6 +144,7 @@ func tail(path, p, s string) error {
 }
 func read(path string) string { v, _ := os.ReadFile(path); return string(v) }
 func sample() {
+	var previous [2]uint64
 	pid := fmt.Sprint(os.Getpid())
 	prev := map[string]int64{}
 	last := time.Now()
@@ -190,6 +191,9 @@ func sample() {
 			for p := range projects {
 				add(p, "WSL", "WSL", float64(total-avail)/1024, cpu)
 			}
+		}
+		for name, value := range runtimeSample(&previous, dt) {
+			es = append(es, wt.Event{Project: "WatchTower", Service: "server", Kind: "resource", At: now.UnixMilli(), Name: name, Value: value, Fields: wt.Fields{Resource: pid}})
 		}
 		prev = cur
 		if err := write(es, "", nil); err != nil {

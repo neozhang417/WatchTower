@@ -1,6 +1,6 @@
 # 望塔 Watchtower
 
-Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监控，可切换主调、资源、业务监控、日志管理和 Agent 调试。项目列表中的 InterviewAgent、ZTimer 是允许的上报标识。望塔不会启动业务应用、读取业务日志或扫描其他进程。未接入时相应业务数据可能为空。WatchTower 项目中的 server 表示望塔自身。
+Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监控，可切换主调、资源、业务监控、日志管理、Agent 调试、AI 分析、运行监控和告警管理。项目列表中的 InterviewAgent、ZTimer 是允许的上报标识。望塔不会启动业务应用、读取业务日志或扫描其他进程。未接入时相应业务数据可能为空。WatchTower 项目中的 server 表示望塔自身。
 
 ## 监控与筛选
 
@@ -46,7 +46,7 @@ Input、Step、Output 使用 DEBUG。Structured 支持四档级别。日志关�
 
 - 百万条隔离测试使用 `WT_MYSQL_TMPFS=2g WT_MILLION=1 ./scripts/test-standalone.sh -run TestMillionLogs`，需留足 WSL 内存。测试直接生成 MySQL 样本，检查首尾页及排序。固定区间最多复用 64 份日志聚合结果，日志入库或定时清理会使缓存失效。深分页优先从近端查 ID，再取明细。
 - 集成测试检查并发入库、记录唯一性、重试去重、时间边界、同毫秒分页、组合查询、无效请求和敏感字段处理。
-- 浏览器测试检查六个页面、项目切换、下钻、批量规则、空状态、自动刷新、检索方式、级别、关键词、详情、Trace ID、保存视图、错误码和自定义日期。
+- 浏览器测试检查九个页面、项目切换、下钻、批量规则、空状态、自动刷新、检索方式、级别、关键词、详情、Trace ID、保存视图、错误码和自定义日期。
 - 额外压测可运行 `WT_LOAD=1 go test ./sdk/log -run 'TestBurst|TestRequestLatency' -bench Disabled -benchmem -count=1 -v`。TestBurst 测单次日志调用，TestRequestLatency 测本地模拟处理函数（16 路并发、每组 8000 次请求、每请求 3 条日志）。接收端只读取数据，不写 MySQL。slog 对照只写 io.Discard。
 
 ## 日常运行
@@ -70,3 +70,45 @@ SDK 的 Init 默认启用全部事件。设置 WATCHTOWER_LOGS_ONLY=1 或 Config
 网络错误、408、429 或 5xx 重试后仍失败时落盘。每 200 毫秒最多补传一批，沿用 X-Batch，超过 23 小时的批次在处理时丢弃，服务端保留去重记录 24 小时。Pending() 为待补传条数，Dropped() 为已丢弃条数。进程突停前尚在内存的日志、队列满、磁盘不可写、超限和永久拒收仍可能导致丢失。用 `WT_LOAD=1 go test ./sdk/log -run TestOfflineBurstReplay -count=1 -v` 验证断网恢复。
 
 [任务清单](TODO%20list.md)
+
+## 高级查询与瀑布图
+
+「日志管理 → 高级查询与导出」支持 AND、OR、NOT、IN、括号、正则匹配和字段比较。查询先与项目、时间及下拉筛选取交集。字符串用双引号包围，JSON 下标从 0 开始，duration 对应日志事件的 Value。正则先通过 Go 正则校验，实际匹配由 MySQL 执行。高级查询最多 2048 字节、128 个词法单元。日志正文支持关键词高亮，详情中可以复制单条、读取相同项目和服务前后各 50 条日志。上下文不限当前时间和筛选。导出包含当前页最多 80 条已脱敏记录。
+
+```text
+level = ERROR OR (agent = "Planner" AND payload.hits[0].score < 0.7)
+user_id IN ("u1","u2") AND NOT message ~ "取消|重试"
+```
+
+「Agent 调试」瀑布图使用 SDK 记录的开始时间与耗时，旧事件用完成时间反推。自身耗时扣除父区间内直接子调用区间的并集。分布式时钟偏差、数据缺失和毫秒时间精度会影响结果。时间戳未同步时应结合节点自身耗时排查。
+
+## 采样与埋点
+
+默认不采样。Init 读取 WATCHTOWER_SAMPLE_PERCENT（0 到 100）和 WATCHTOWER_SLOW（如 3s）。直接创建客户端时可指定 Config.Sampling。以进程内最外层 Start 为边界，对 Trace ID 做稳定采样，务必结束每个 Span。采样启用后会为该作用域临时收集 DEBUG 上下文，增加 CPU 和内存消耗。失败、超时、慢请求、RAG 零命中、匹配动态 DEBUG 或主动调用 Retain(ctx) 会保留详情。ERROR 直接上报，调用、指标和分析事件独立计数。单链路最多暂存 256 条、512 KiB，单客户端最多 16 MiB。超限计入 Dropped()，正常策略过滤计入 SampledOut()。本地输出等级仍独立。跨服务只传递父子身份，各进程自行决定是否保留。
+
+核心 SDK 使用标准库。入站使用 wt.HTTP(handler)，出站使用 &http.Client{Transport: wt.Transport{Base: http.DefaultTransport}}。HTTP 耗时到收到响应头。使用 wt.SQL{DB: db, Resource: "mysql"} 的 ExecContext、QueryContext 自动计时，不采集 SQL 原文。其他组件可用泛型 Observe 包裹操作。应用可周期调用 wt.ReportRuntime(instance, db) 上报 Go、连接池及 SDK 队列、丢弃、磁盘积压和已完成补传的成功率。
+
+可选模块 sdk/adapters 单独构建（Go 1.23+，在模块目录使用 GOWORK=off）。支持 go-redis AddHook(adapters.Redis{Resource:"cache"})、gRPC 一元 UnaryClient / UnaryServer 拦截器、通过一元 gRPC 捕获 Milvus SearchResults 和 Eino 回调 adapters.Eino(prices)。仅在选用这些适配器时引入对应依赖。Eino 从回调读取用量和流式首个非空文本时间，不记录原始提示词。Milvus 仅记录文档标识、顺序和分数，使用前应确认 ID 可安全上报。多向量批次当前按返回顺序展示。埋点需要显式安装，不自动修改任何业务项目。
+
+## AI 分析与运行监控
+
+每轮使用同一个会话 ID 和不同轮次，在 Start 之前设置。回放只展示显式上报且仍保留的内容。模型单价单位为人民币 / 百万 Token，时长均为毫秒。零价格用于未提供价格的情况，面板为估算值。RAG 的零命中按候选列表为空计算。若使用自动适配器，请避免重复手动上报同一次调用。
+
+```go
+ctx = wt.Session(ctx, "demo-session", 1)
+ctx, end := wt.Start(ctx, "agent", "Planner")
+defer end(nil)
+_ = wt.RecordRAG(ctx, "hybrid", wt.Retrieval{Millis: 12, Candidates: []wt.Candidate{
+    {ID: "doc-1", BM25: 3, Vector: 1, Fused: 1, Score: 0.95, Selected: true},
+}})
+_ = wt.RecordLLM(ctx, wt.Usage{Model: "demo", Input: 1000, Output: 200,
+    Millis: 1200, TTFT: 150, ContextLimit: 8192, InputPrice: 2, OutputPrice: 4})
+```
+
+会话按 Session、轮次、Trace 汇总最近 500 组，模型和 RAG 各最多 5000 条，运行监控最多 20000 个样本，详情查询另有 16 MiB 正文与 JSON 上限，达到限制时提示缩小范围。选择 WatchTower 查看每 5 秒采集的自身资源、入库与接收速率、数据库估算空间、连接池和延迟。读写 P99 采用各自最近 1024 次操作。数据库容量来自 MySQL 元数据，可能滞后。
+
+## 告警管理
+
+规则与状态持久化在 MySQL。每 15 秒检查过去 1–60 分钟的窗口，严格大于阈值时触发。导航栏显示未静默告警数，站内保留 30 天变更历史，显示最近 100 条。没有配置任何对外通知。静默 30 分钟期间暂停状态切换，可手动解除。无有效指标数据不自动恢复。CPU 和内存使用窗口内已有样本的最低值，关键词、失败、零命中按次数，SDK 丢弃使用每实例窗口极差之和。错误率和 P99 按未忽略的入口调用计算。告警窗口独立于页面上的时间选择器。
+
+完整隔离验证可执行 `WT_ADAPTERS=1 WT_MYSQL_TMPFS=2g WT_MILLION=1 ./scripts/test-standalone.sh`。适配器测试使用本地模拟回调和传输，不连接业务服务。

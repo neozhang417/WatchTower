@@ -26,7 +26,7 @@ func (e *Event) Redact() {
 			e.Extra.Tags[k] = Redact(v)
 		}
 	}
-	for _, field := range []*string{&e.Name, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code} {
+	for _, field := range []*string{&e.Extra.Session, &e.Name, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code} {
 		if *field != "" {
 			*field = Redact(*field)
 		}
@@ -35,6 +35,9 @@ func (e *Event) Redact() {
 
 // ValidFields enforces the byte limits shared by sender and receiver.
 func (e *Event) ValidFields() bool {
+	if len(e.Extra.Session) > 128 || e.Extra.Round < 0 {
+		return false
+	}
 	if e.Extra.Phase != "" && e.Extra.Phase != "input" && e.Extra.Phase != "step" && e.Extra.Phase != "output" {
 		return false
 	}

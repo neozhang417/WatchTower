@@ -47,6 +47,8 @@ func openStore(cfg *mysql.Config) error {
 	for _, s := range []string{
 		`events(id BIGINT PRIMARY KEY AUTO_INCREMENT,project VARCHAR(48),service VARCHAR(48),kind VARCHAR(24),at BIGINT,name TEXT,level VARCHAR(24),message MEDIUMTEXT,trace VARCHAR(255),span VARCHAR(255),parent VARCHAR(255),user TEXT,agent TEXT,func TEXT,resource TEXT,task TEXT,code TEXT,value DOUBLE,failed BOOLEAN,extra JSON,
  INDEX bytime(project,kind,at DESC,id DESC), INDEX bytrace(project,trace), INDEX byservice(project,kind,service,at DESC,id DESC), INDEX bylevel(project,kind,level,at DESC,id DESC), INDEX expiry(at))`,
+		"alarm_rules(id BIGINT AUTO_INCREMENT PRIMARY KEY,project VARCHAR(48),service VARCHAR(48),indicator VARCHAR(32),keyword VARCHAR(128),threshold DOUBLE,minutes_window INT,active BOOLEAN DEFAULT 0,muted BIGINT DEFAULT 0,changed BIGINT DEFAULT 0,observed_value DOUBLE NULL)",
+		"alarm_history(id BIGINT AUTO_INCREMENT PRIMARY KEY,project VARCHAR(48),rule_id BIGINT,service VARCHAR(48),indicator VARCHAR(32),keyword VARCHAR(128),state VARCHAR(12),value DOUBLE,at BIGINT, INDEX history(project,id))",
 		"batches(token VARCHAR(128) PRIMARY KEY,ts BIGINT,INDEX(ts))",
 		"offsets(file VARCHAR(512) PRIMARY KEY,inode BIGINT UNSIGNED,pos BIGINT,stamp BIGINT)",
 		"rules(project VARCHAR(48),service VARCHAR(48),name VARCHAR(384),code VARCHAR(128), PRIMARY KEY(project,service,name,code))",

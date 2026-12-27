@@ -137,6 +137,11 @@ func (c *Client) replay(s *spool) bool {
 	if err := os.Remove(b.path); err != nil && !os.IsNotExist(err) {
 		return false
 	}
+	if status == delivered {
+		c.replayOK.Add(uint64(b.count))
+	} else {
+		c.replayFailed.Add(uint64(b.count))
+	}
 	if status == permanent {
 		c.dropped.Add(uint64(b.count))
 	}

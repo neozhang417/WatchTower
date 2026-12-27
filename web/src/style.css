@@ -423,3 +423,76 @@ pre.payload {
     border-top: 1px solid #d8e0e7;
   }
 }
+.advanced {
+  margin-top: 10px;
+}
+.advanced summary {
+  color: #105fa9;
+  cursor: pointer;
+}
+.advanced form {
+  margin: 10px 0;
+}
+.advanced input {
+  flex: 1;
+  min-width: 240px;
+  font:
+    13px Consolas,
+    monospace;
+}
+.split-data {
+  display: grid;
+  grid-template-columns: minmax(0, 46%) minmax(0, 1fr);
+  gap: 14px;
+}
+.waterfall button {
+  display: grid;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid #e5ebf0;
+  grid-template-columns: minmax(100px, 25%) 1fr 150px;
+  gap: 12px;
+  text-align: left;
+  align-items: center;
+  font-size: 13px;
+}
+.waterfall span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.waterfall i {
+  position: relative;
+  display: block;
+  height: 16px;
+  background: repeating-linear-gradient(
+    90deg,
+    #e3eaf1 0 1px,
+    transparent 1px 10%
+  );
+}
+.waterfall b {
+  position: absolute;
+  top: 3px;
+  height: 10px;
+  min-width: 2px;
+  border-radius: 2px;
+}
+.waterfall span:last-child {
+  text-align: right;
+}
+.filters input[type="number"] {
+  width: 90px;
+}
+@media (max-width: 900px) {
+  .split-data {
+    grid-template-columns: 1fr;
+  }
+}
+.turn {
+  border-top: 1px solid #e5ebf0;
+  padding: 10px 0;
+}
+.advanced small {
+  display: block;
+  margin-top: 8px;
+}

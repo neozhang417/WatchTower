@@ -4,6 +4,9 @@ import { fmt, time, minute, rate } from "./types";
 import type { Rule, Stats, Result, Row } from "./types";
 import LogSummary, { methods } from "./LogSummary";
 import AgentDebug, { Payload } from "./AgentDebug";
+import { LogTools, ContextRows, highlight } from "./LogTools";
+import { Alerts, useAlerts } from "./Alerts";
+import Insights from "./Insights";
 import Trend from "./Trend";
 import "./style.css";
 
@@ -14,6 +17,9 @@ const tabs: Record<string, string> = {
   metric: "业务监控",
   log: "日志管理",
   debug: "Agent 调试",
+  analysis: "AI 分析",
+  runtime: "运行监控",
+  alerts: "告警管理",
 };
 const labels: Record<string, string> = {
   name: "接口 / 操作",
@@ -30,6 +36,7 @@ const labels: Record<string, string> = {
   code: "错误码",
   level: "级别",
   exclude: "排除错误码",
+  expr: "高级查询",
   q: "关键词",
   failed: "仅失败",
 };
@@ -54,6 +61,12 @@ function App() {
   const [project, choose] = useState("");
   const [view, setView] = useState<View>(initial("in"));
   const { tab, kind, group, filters: f } = view;
+  const alarms = useAlerts(project);
+  const firing = alarms.rules.filter(
+    (x) => x.Active && x.Muted <= Date.now(),
+  ).length;
+  const mode =
+    tab === "runtime" ? "runtime" : group === "name" ? "sessions" : group;
   const log = tab === "log",
     resource = tab === "resource",
     metric = tab === "metric",
@@ -228,7 +241,12 @@ function App() {
     return () => clearInterval(timer);
   }, [fixed, live, page, detail, view.window, tab, f.trace]);
   useEffect(() => {
-    if (!project || !ok || tab === "debug") return;
+    if (
+      !project ||
+      !ok ||
+      ["debug", "analysis", "runtime", "alerts"].includes(tab)
+    )
+      return;
     const ctl = new AbortController();
     const params = new URLSearchParams({
       ...f,
@@ -253,7 +271,12 @@ function App() {
         }
       })
       .catch(() => {
-        if (!ctl.signal.aborted) fail("查询失败，请检查服务或缩短时间范围");
+        if (!ctl.signal.aborted)
+          fail(
+            f.expr
+              ? "查询失败，请检查表达式中的字段、引号和操作符"
+              : "查询失败，请检查服务或缩短时间范围",
+          );
       });
     return () => ctl.abort();
   }, [project, view, clock, range, start, end, page, ceiling]);
@@ -397,7 +420,14 @@ function App() {
               5 秒刷新
             </label>
           )}
-          <button onClick={reset}>刷新</button>
+          <button
+            onClick={() => {
+              reset();
+              alarms.refresh();
+            }}
+          >
+            刷新
+          </button>
         </div>
       </header>
       <nav>
@@ -408,11 +438,41 @@ function App() {
             onClick={() => navigate(key)}
           >
             {label}
+            {key === "alerts" && firing > 0 && (
+              <b className="danger"> · {firing}</b>
+            )}
           </button>
         ))}
       </nav>
       <main>
-        {tab === "debug" ? (
+        {tab === "alerts" ? (
+          <Alerts key={project} state={alarms} project={project} />
+        ) : tab === "analysis" || tab === "runtime" ? (
+          !ok ? (
+            <p role="alert">请选择有效时间</p>
+          ) : (
+            project && (
+              <Insights
+                key={project + ":" + mode}
+                project={project}
+                mode={mode}
+                clock={clock}
+                from={from}
+                to={to}
+                change={(group) => change({ ...view, group })}
+                open={(trace, span) =>
+                  change(
+                    {
+                      ...initial("debug"),
+                      filters: { trace, span: span || "" },
+                    },
+                    true,
+                  )
+                }
+              />
+            )
+          )
+        ) : tab === "debug" ? (
           !ok ? (
             <p role="alert">请选择有效起止时间，最长 366 天。</p>
           ) : (
@@ -641,6 +701,13 @@ function App() {
                   重置
                 </button>
               </div>
+              {log && (
+                <LogTools
+                  rows={data?.rows || []}
+                  expr={f.expr || ""}
+                  run={(v) => filter("expr", v)}
+                />
+              )}
               <div className="line chips">
                 {view.window && (
                   <button
@@ -976,6 +1043,7 @@ function App() {
                                 expand,
                                 goLogs,
                                 inspect,
+                                keyword: f.q || "",
                                 filter,
                                 rule,
                               }}
@@ -1005,6 +1073,7 @@ function RecordLine({
   expand,
   goLogs,
   inspect,
+  keyword,
   rule,
   filter,
 }: {
@@ -1016,6 +1085,7 @@ function RecordLine({
   unit: string;
   detail: number;
   expand: (i: number) => void;
+  keyword: string;
   inspect: (r: Row) => void;
   goLogs: (r: Row) => void;
   rule: (r: Rule, del?: boolean, codes?: string[]) => void;
@@ -1062,7 +1132,7 @@ function RecordLine({
         </td>
         <td className="msg">
           {log
-            ? e.Message
+            ? highlight(e.Message, keyword)
             : e.Name === "RSS (MiB)" && e.Service === "WSL"
               ? "已用内存 (MiB)"
               : e.Name}
@@ -1122,7 +1192,12 @@ function RecordLine({
                   : "未标记超时"}
               </small>
             )}
-            {log && <pre>{e.Message}</pre>}
+            {log && (
+              <>
+                <pre>{highlight(e.Message, keyword)}</pre>
+                <ContextRows row={e} />
+              </>
+            )}
             <Payload row={e} />
             <div className="line">
               {Object.entries({

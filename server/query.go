@@ -115,6 +115,15 @@ func query(w http.ResponseWriter, r *http.Request) {
 			args = append(args, v)
 		}
 	}
+	if raw := q.Get("expr"); raw != "" {
+		clause, params, err := expression(raw)
+		if err != nil {
+			http.Error(w, "invalid expression", 400)
+			return
+		}
+		where += " AND (" + clause + ")"
+		args = append(args, params...)
+	}
 	if raw := q.Get("points"); raw != "" {
 		points := strings.Split(raw, ",")
 		if len(points) > 64 {

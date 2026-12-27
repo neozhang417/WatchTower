@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +17,9 @@ import (
 )
 
 type Extra struct {
+	Session string            `json:",omitempty"`
+	Round   int               `json:",omitempty"`
+	Started int64             `json:",omitempty"`
 	Payload json.RawMessage   `json:",omitempty"`
 	Phase   string            `json:",omitempty"`
 	Timeout bool              `json:",omitempty"`
@@ -23,6 +27,7 @@ type Extra struct {
 	Tags    map[string]string `json:",omitempty"`
 }
 type Fields struct {
+	tail                                                             *tailBuffer
 	Extra                                                            Extra
 	Trace, Span, Parent, User, Agent, Function, Resource, Task, Code string
 }
@@ -34,6 +39,7 @@ type Event struct {
 	Failed                                       bool
 }
 type Config struct {
+	Sampling     *Sampling
 	DynamicDebug bool
 	// Optional private per-instance directory. A zero limit defaults to 64 MiB.
 	SpoolDir   string
@@ -44,25 +50,28 @@ type Config struct {
 	Capacity                                      int
 }
 type Client struct {
-	debug                 atomic.Pointer[[]DebugRule]
-	pending               atomic.Int64
-	cfg                   Config
-	remoteRank, localRank int
-	normal                *eventQueue
-	critical              chan *Event
-	fallback              chan string
-	stop, done            chan struct{}
-	mu                    sync.RWMutex
-	closed                bool
-	dropped               atomic.Uint64
-	queuedBytes           atomic.Int64
-	http                  *http.Client
+	replayOK, replayFailed atomic.Uint64
+	buffered               atomic.Int64
+	sampled                atomic.Uint64
+	debug                  atomic.Pointer[[]DebugRule]
+	pending                atomic.Int64
+	cfg                    Config
+	remoteRank, localRank  int
+	normal                 *eventQueue
+	critical               chan *Event
+	fallback               chan string
+	stop, done             chan struct{}
+	mu                     sync.RWMutex
+	closed                 bool
+	dropped                atomic.Uint64
+	queuedBytes            atomic.Int64
+	http                   *http.Client
 }
 
 var global atomic.Pointer[Client]
 
 func Init(project, service string) func() {
-	c := New(Config{DynamicDebug: os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off", SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
+	c := New(Config{Sampling: envSampling(), DynamicDebug: os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off", SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
 	global.Store(c)
 	return func() { global.CompareAndSwap(c, nil); c.Close() }
 }
@@ -184,15 +193,28 @@ func Start(ctx context.Context, kind, name string) (context.Context, func(error)
 	if kind == "function" {
 		f.Function = name
 	}
+	c := global.Load()
+	root := c != nil && c.cfg.Sampling != nil && f.tail == nil
+	if root {
+		f.tail = newTail(f.Trace, c.cfg.Sampling.Percent)
+	}
 	ctx = With(ctx, f)
 	start := time.Now()
-	c := global.Load()
+	var ended atomic.Bool
 	return ctx, func(err error) {
-		if c == nil {
+		if c == nil || ended.Swap(true) {
 			return
 		}
+		if root {
+			defer func() { c.finishTail(f.tail, time.Since(start)) }()
+		}
+		f.Extra.Started = start.UnixMilli()
 		e := Event{Fields: f, Name: name, Kind: kind, Value: float64(time.Since(start)) / 1e6, Failed: err != nil}
 		if err != nil {
+			f.tail.retain()
+			if errors.Is(err, context.DeadlineExceeded) {
+				e.Extra.Timeout = true
+			}
 			e.Code = "ERROR"
 			if code, ok := err.(Code); ok {
 				e.Code = string(code)
@@ -224,7 +246,7 @@ func (e Code) Error() string { return string(e) }
 var pool = sync.Pool{New: func() any { return new(Event) }}
 
 func size(e *Event) int64 {
-	n := len(e.Extra.Payload) + len(e.Extra.Phase)
+	n := len(e.Extra.Session) + len(e.Extra.Payload) + len(e.Extra.Phase)
 	for k, v := range e.Extra.Tags {
 		n += len(k) + len(v) + 8
 	}
@@ -272,6 +294,13 @@ func (c *Client) enqueueClean(e Event) {
 		}
 		e.Message = e.Message[:cut] + "…"
 	}
+	if c.capture(e) {
+		return
+	}
+	e.tail = nil
+	c.publish(e)
+}
+func (c *Client) publish(e Event) {
 	urgent := e.Failed || e.Level == "ERROR"
 	c.mu.RLock()
 	defer c.mu.RUnlock()

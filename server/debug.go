@@ -100,7 +100,7 @@ func traces(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid trace query", 400)
 		return
 	}
-	where := "project=? AND at>=? AND at<? AND kind IN ('in','agent','function','out','log') AND trace NOT IN ('','[敏感内容已隐藏]')"
+	where := "project=? AND at>=? AND at<? AND kind IN ('in','agent','function','out','log','rag','llm') AND trace NOT IN ('','[敏感内容已隐藏]')"
 	args := []any{p, lo, hi}
 	if p == "ZTimer" {
 		where += " AND service='xtimer'"
