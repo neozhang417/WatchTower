@@ -68,10 +68,14 @@ func analysis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid scope", 400)
 		return
 	}
+	if k == "task" {
+		taskAnalysis(w, r, p, lo, hi)
+		return
+	}
 	where := "project=? AND at>=? AND at<?"
 	args := []any{p, lo, hi}
 	if p == "ZTimer" {
-		where += " AND service='xtimer'"
+		where += " AND service='ztimer'"
 	}
 	for _, col := range []string{"user", "agent", "name", "service", "trace"} {
 		if v := q.Get(col); v != "" {
@@ -85,21 +89,21 @@ func analysis(w http.ResponseWriter, r *http.Request) {
 		args = append(args, v)
 	}
 	if k == "sessions" {
-		rows, err := db.QueryContext(r.Context(), "SELECT "+session+",CAST(COALESCE(JSON_EXTRACT(extra,'$.Round'),0) AS UNSIGNED), trace, MIN(at),MAX(at),MAX(failed OR level='ERROR'),COUNT(*) FROM events WHERE "+where+" AND trace<>'' AND "+session+"<>'' GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 501", args...)
+		rows, err := db.QueryContext(r.Context(), "SELECT "+session+",CAST(COALESCE(JSON_EXTRACT(extra,'$.Round'),0) AS UNSIGNED), trace, MIN(at),MAX(at),MAX(failed OR level='ERROR'),COUNT(*),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" AND trace<>'' AND "+session+"<>'' GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 501", args...)
 		if err != nil {
 			http.Error(w, "sessions failed", 500)
 			return
 		}
 		defer rows.Close()
 		type turn struct {
-			Session, Trace           string
-			Round, Start, End, Count int64
-			Failed                   bool
+			Session, Trace                   string
+			Round, Start, End, Count         int64
+			Failed, Degraded, BusinessFailed bool
 		}
 		list := []turn{}
 		for rows.Next() {
 			var x turn
-			if rows.Scan(&x.Session, &x.Round, &x.Trace, &x.Start, &x.End, &x.Failed, &x.Count) != nil {
+			if rows.Scan(&x.Session, &x.Round, &x.Trace, &x.Start, &x.End, &x.Failed, &x.Count, &x.Degraded, &x.BusinessFailed) != nil {
 				http.Error(w, "decode failed", 500)
 				return
 			}
@@ -112,7 +116,7 @@ func analysis(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]any{"rows": list[:min(500, len(list))], "truncated": len(list) > 500})
 		return
 	}
-	if k != "llm" && k != "rag" && k != "runtime" {
+	if k != "llm" && k != "rag" && k != "wait" && k != "runtime" {
 		http.Error(w, "bad kind", 400)
 		return
 	}

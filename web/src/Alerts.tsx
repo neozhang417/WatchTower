@@ -9,7 +9,17 @@ const signals: Record<string, string> = {
   dropped: "SDK 丢弃增量",
   agent: "Agent 失败次数",
   zero: "RAG 零命中次数",
+  heartbeat: "心跳中断",
+  noData: "监控点无数据",
+  business: "业务失败调用数",
+  degraded: "降级调用数",
 };
+function absent(k: string) {
+  return k === "heartbeat" || k === "noData";
+}
+function reading(k: string, n: number) {
+  return absent(k) ? (n === 1 ? "无上报" : "有上报") : fmt(n);
+}
 type Rule = {
   ID: number;
   Service: string;
@@ -110,7 +120,7 @@ export function Alerts({
             update("POST", {
               ...form,
               Signal: kind,
-              Threshold: Number(form.Threshold),
+              Threshold: Number(form.Threshold || 0),
               Minutes: Number(form.Minutes),
             });
           }}
@@ -137,18 +147,31 @@ export function Alerts({
           {kind === "keyword" && (
             <input name="Keyword" required placeholder="日志关键词" />
           )}
-          <label>
-            超过{" "}
+          {absent(kind) ? (
             <input
-              name="Threshold"
-              required
-              aria-label="告警阈值"
-              type="number"
-              min={0}
-              step="any"
-              defaultValue={0}
+              key={kind}
+              name="Keyword"
+              aria-label="监测名称"
+              placeholder={
+                kind === "heartbeat"
+                  ? "心跳名，默认 sdk"
+                  : "监控点全名，留空为整个服务"
+              }
             />
-          </label>
+          ) : (
+            <label>
+              超过{" "}
+              <input
+                name="Threshold"
+                required
+                aria-label="告警阈值"
+                type="number"
+                min={0}
+                step="any"
+                defaultValue={0}
+              />
+            </label>
+          )}
           <label>
             最近{" "}
             <input
@@ -166,7 +189,7 @@ export function Alerts({
       </section>
       <div className="line meta">
         <b>{project} / 实时告警</b>每 15
-        秒评估一次，独立于页面时间。无指标样本时保留原状态，静默期间暂停状态切换。
+        秒评估一次，独立于页面时间。中断和无数据规则等待一个完整窗口，收到新样本后恢复。静默期间暂停状态切换。
       </div>
       {(error || state.error) && <p role="alert">读取或保存规则失败</p>}
       <section className="scroll">
@@ -189,9 +212,13 @@ export function Alerts({
                   <td>
                     {signals[x.Signal]} {x.Keyword}
                   </td>
-                  <td>&gt; {x.Threshold}</td>
+                  <td>
+                    {absent(x.Signal) ? "窗口内无上报" : "> " + x.Threshold}
+                  </td>
                   <td>{x.Minutes} 分钟</td>
-                  <td>{x.Last.Valid ? fmt(x.Last.Float64) : "—"}</td>
+                  <td>
+                    {x.Last.Valid ? reading(x.Signal, x.Last.Float64) : "—"}
+                  </td>
                   <td className={x.Active && !muted ? "danger" : ""}>
                     {muted
                       ? "静默至 " + time(x.Muted)
@@ -245,7 +272,7 @@ export function Alerts({
                 <td className={x.State === "触发" ? "danger" : ""}>
                   {x.State}
                 </td>
-                <td>{fmt(x.Value)}</td>
+                <td>{reading(x.Signal, x.Value)}</td>
               </tr>
             ))}
           </tbody>

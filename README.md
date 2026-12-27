@@ -5,7 +5,7 @@ Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监�
 ## 监控与筛选
 
 - 被调按入口、Agent、函数分别统计。点击 Agent 的「下钻函数」按 Trace 和父 Span 查找子调用。主调使用 out 事件，可通过资源 ID 标记下游，操作名标记具体接口。调用数仅由调用事件统计。点击折线图选定时间段，使用返回按钮还原。
-- 成功率、失败率、超时率均以未忽略调用为分母。按项目、服务、接口和错误码保存忽略规则。失败详情支持批量忽略，规则列表支持撤销。持久规则保留原始事件并单列忽略量。临时排除只影响当前查询。
+- 成功率、失败率、超时率均以未忽略且没有被跳过或取消的调用为分母。按项目、服务、接口和错误码保存忽略规则。失败详情支持批量忽略，规则列表支持撤销。持久规则保留原始事件并单列忽略量。临时排除只影响当前查询。
 - 添加筛选中的「监控点」接受逗号分隔的多个事件名，最多 64 个。配合分组及保存视图可管理多个监控项。自定义字段使用 region=east 形式筛选，选择按自定义字段分组后输入 region。SDK 通过 Fields.Extra 传入 Extra{Tags: map[string]string{"region":"east"}, Timeout:true, Retries:2}。字段名以 ASCII 字母或下划线开头，其余可含数字，最长 48 字符，每条最多 16 项，每值最多 512 字节。使用 Metric(ctx, name, value) 上报自定义指标。不同量纲的指标应按名称分别查看。
 - 资源页每 5 秒采集 WSL 共享主机与望塔自身进程的 CPU 和内存，业务进程需另行上报 resource 事件。资源 ID 可用作实例或 PID。主机 CPU 以全机为 100%，进程以单逻辑核为 100%。
 - 可在启动前指定 WT_EXTRA_PROJECTS='{"Demo":["api","worker"]}' 增加项目及服务。已有库启动时会补充可空的 extra JSON 列。无须重建数据库。
@@ -31,6 +31,80 @@ _ = logger.Structured("INFO", "检索结束", map[string]any{"stats":map[string]
 ```
 
 Input、Step、Output 使用 DEBUG。Structured 支持四档级别。日志关键词会同时查正文和 JSON。SDK 与服务端递归检查常见敏感键和值；未标注的敏感原文无法可靠识别。单条 JSON 最多 64 KiB，最大嵌套深度 32，超限或编码失败返回 ErrPayload。大整数标识建议用字符串，避免浏览器精度损失。默认沿用日志的 30 天保留和可选磁盘缓存策略。单条链路最多展示前 1000 条事件，正文和 JSON 合计最多 8 MiB。父节点缺失或仅收到日志时会标注。没有真实业务接入时可以运行以下隔离测试验证。
+
+## 业务排障
+
+这些能力在望塔仓库内独立验证。真实服务在安装埋点前不会自动生成业务结果、检索决策、计划记录或浏览器回执。
+
+### 采集诊断与服务名
+
+在「运行监控」查看本次望塔启动以来的接收和拒收批次数、最近上报时间及原因。重试计入接收批次，入库量仍按批次 ID 去重。每个被拒批次记录首个校验错误，不留请求正文或任意来源字符串。无法识别项目的拒收在各项目中共享显示。若完全没有接收记录，还需核查 SDK 配置和网络。
+
+ZTimer 的标准服务名为 `ztimer`。启动时在同一事务中归并本库的旧 `xtimer` 事件、忽略规则、告警规则及历史。旧上报和按服务筛选仍可用，调试规则按请求客户端的服务名返回。SDK 磁盘缓存按原服务标识隔离，更名之前需先补传完旧目录。该升级不会访问业务项目或业务数据库。
+
+### 调用状态与业务结果
+
+被调、主调支持按执行状态和业务结果筛选、分组。Agent 调试可筛选包含指定状态的 Trace，打开后仍看完整链路。会话和链路列表标出错误、降级和业务失败。调用统计、错误码忽略规则仍以技术结果为准，业务结果单独统计，未填写时不推断。失败、降级、重试或业务失败会触发本进程尾部采样保留。
+
+```go
+ctx, finish := wt.StartOutcome(ctx, "function", "Worker")
+finish(wt.Outcome{Status: wt.Degraded, Business: wt.Failure, Reason: "callback_rejected"})
+```
+
+执行状态可用 `wt.Success`、`wt.Failure`、`wt.Degraded`、`wt.Retry`、`wt.Skipped`、`wt.Cancelled`、`wt.Timeout`。业务结果可填成功、失败、跳过。传入非空 Err 时优先识别超时、取消和普通错误。已处理的降级只填写状态和简短原因，避免传入原始响应。原有 Start 调用无需改写。SDK HTTP 包装会记录 HTTP 状态码，状态码本身不代表业务结果。
+
+### 检索决策
+
+「AI 分析 → RAG 检索」支持每个出题方向上报一次决策。旧的单路检索可继续不填 Decision。检索方式应分开命名，避免同一方向的自动埋点和汇总事件重复计数。渠道失败或降级率按该渠道实际参与次数计算，重排降级率只看参与重排的方向。原题采用率和 LLM 兜底率以有决策且参与检索的方向为分母。共同召回的原题会分别计入各渠道贡献率。
+
+```go
+_ = wt.RecordRAG(ctx, "question-plan", wt.Retrieval{
+    Millis: 136,
+    Candidates: []wt.Candidate{{ID: "demo-1", BM25: 1, Selected: true}},
+    Decision: &wt.Decision{
+        Source: "document", AfterDedup: 1, SelectedBy: []string{"BM25"},
+        Routes: []wt.Route{
+            {Name: "Milvus", Status: wt.Failure, Reason: "unavailable", Millis: 10},
+            {Name: "BM25", Status: wt.Success, Hits: 1, Millis: 6},
+        },
+        Rerank: &wt.Route{Name: "cross", Status: wt.Timeout, Reason: "original_order", Millis: 120},
+    },
+})
+```
+
+选用原题填 `document`，指定唯一采用文档与贡献渠道。检索后交给模型填 `fallback`，填写检索渠道和回退原因。按题型直接跳过填 `bypass`，省略渠道、重排和候选，不触发零命中告警。
+
+### 任务执行
+
+打开「业务监控 → 任务执行」，按任务 ID 和计划时间查找一次执行。阶段时间为 Unix 毫秒，Occurred 为零时使用 SDK 当前时间。相同执行尝试共用一个 Attempt，多次收到同一尝试的开始记录只计一次。回调、写回等耗时用各自实测的 time.Duration 上报，最终业务结果来自 finished 事件。
+
+```go
+p := wt.TaskPoint{Scheduled: scheduledAt.UnixMilli(), GraceMillis: 60000}
+_ = wt.RecordTask(ctx, "demo-task", "planned", p, 0, wt.Outcome{})
+// 以下调用分别放到相应阶段。示例中的时长和 ID 均为本地模拟值。
+p.Attempt = "attempt-a"
+_ = wt.RecordTask(ctx, "demo-task", "queued", p, 0, wt.Outcome{})
+_ = wt.RecordTask(ctx, "demo-task", "started", p, 0, wt.Outcome{})
+_ = wt.RecordTask(ctx, "demo-task", "callback", p, 120*time.Millisecond, wt.Outcome{Err: wt.Code("503"), HTTPStatus: 503})
+_ = wt.RecordTask(ctx, "demo-task", "writeback", p, 7*time.Millisecond, wt.Outcome{})
+_ = wt.RecordTask(ctx, "demo-task", "finished", p, 0, wt.Outcome{Business: wt.Failure})
+```
+
+还可上报 migrated、scanned 和 skipped。只有 planned 指定了宽限期且到期后仍未看到开始、跳过或后续执行证据时，才会标记疑似漏执行。采集缺失也可能导致此标记。重复执行依据不同 Attempt 的开始记录判断，耗时汇总展示第一次执行。最多返回 500 次计划、5000 个阶段，超限丢弃边界的不完整分组。采集保留期仍按事件上报时间计算。
+
+### 用户等待
+
+「AI 分析 → 用户等待」按会话、轮次查看。每次提交只汇总一次，建议在收到首次显示回执或等待结束后上报。服务端的 ModelStart、FirstToken 和 FirstPush 均为从收到回答起算的毫秒偏移。浏览器用自己的单调时钟计算 Visible，不与服务端时间戳相减。Thinking 单列。没有浏览器回执时使用 pushed，Visible 留空，不计入用户等待均值和 P95。中断结果支持 quit、disconnected、timeout、error。
+
+```go
+ctx = wt.Session(ctx, "demo", 1)
+_ = wt.RecordWait(ctx, "visible", wt.Wait{
+    ModelStart: wt.Millis(20), FirstToken: wt.Millis(110), FirstPush: wt.Millis(125),
+    Visible: wt.Millis(150), Thinking: wt.Millis(25000),
+})
+```
+
+可选的 `sdk/browser/wait.mjs` 在提交时调用 `beginWait(onVisible)`。首段内容提交到 DOM 后调用返回对象的 `rendered()`，在连续两次动画帧回调之间留出一次绘制机会，得到首屏显示耗时估计。页面隐藏或调用 `cancel()` 会停止本次测量。工具仅回调毫秒数，业务侧负责将回执与轮次关联。它不会自行联网。
 
 ## 独立测试
 
@@ -92,7 +166,7 @@ user_id IN ("u1","u2") AND NOT message ~ "取消|重试"
 
 ## AI 分析与运行监控
 
-每轮使用同一个会话 ID 和不同轮次，在 Start 之前设置。回放只展示显式上报且仍保留的内容。模型单价单位为人民币 / 百万 Token，时长均为毫秒。零价格用于未提供价格的情况，面板为估算值。RAG 的零命中按候选列表为空计算。若使用自动适配器，请避免重复手动上报同一次调用。
+每轮使用同一个会话 ID 和不同轮次，在 Start 之前设置。回放只展示显式上报且仍保留的内容。模型单价单位为人民币 / 百万 Token，时长均为毫秒。零价格用于未提供价格的情况，面板为估算值。RAG 的零命中按实际参与检索且候选列表为空计算，主动跳过的方向不参与统计。若使用自动适配器，请避免重复手动上报同一次调用。
 
 ```go
 ctx = wt.Session(ctx, "demo-session", 1)
@@ -109,6 +183,10 @@ _ = wt.RecordLLM(ctx, wt.Usage{Model: "demo", Input: 1000, Output: 200,
 
 ## 告警管理
 
-规则与状态持久化在 MySQL。每 15 秒检查过去 1–60 分钟的窗口，严格大于阈值时触发。导航栏显示未静默告警数，站内保留 30 天变更历史，显示最近 100 条。没有配置任何对外通知。静默 30 分钟期间暂停状态切换，可手动解除。无有效指标数据不自动恢复。CPU 和内存使用窗口内已有样本的最低值，关键词、失败、零命中按次数，SDK 丢弃使用每实例窗口极差之和。错误率和 P99 按未忽略的入口调用计算。告警窗口独立于页面上的时间选择器。
+规则与状态持久化在 MySQL。每 15 秒检查过去 1–60 分钟的窗口，严格大于阈值时触发。导航栏显示未静默告警数，站内保留 30 天变更历史，显示最近 100 条。没有配置任何对外通知。静默 30 分钟期间暂停状态切换，可手动解除。无有效指标数据不自动恢复。CPU 和内存使用窗口内已有样本的最低值，关键词、失败、零命中按次数，SDK 丢弃使用每实例窗口极差之和。错误率和 P99 按未忽略且未跳过或取消的入口调用计算。告警窗口独立于页面上的时间选择器。
 
-完整隔离验证可执行 `WT_ADAPTERS=1 WT_MYSQL_TMPFS=2g WT_MILLION=1 ./scripts/test-standalone.sh`。适配器测试使用本地模拟回调和传输，不连接业务服务。
+心跳中断和监控点无数据规则在新建后等待一个完整窗口。按上报事件时间精确匹配服务和名称，下一次评估看到窗口内的新样本即恢复。无数据规则留空名称时监测整个服务的非心跳事件。心跳规则默认名称为 `sdk`，可用 `WATCHTOWER_HEARTBEAT=15s` 或 Config.HeartbeatInterval 开启，间隔至少一秒，默认关闭。另在调度循环实际推进时调用 `wt.Heartbeat("scheduler")` 并单独配置该名称。仅日志模式不会发送心跳。业务失败和降级告警按调用事件计数，排除重复的完成日志。
+
+持续写入验证可执行 `WT_ROLLING=1 ./scripts/test-standalone.sh -run TestRollingQueries`。1 路和 4 路各以每 50 毫秒 64 个事件为目标，每组各做 100 次滚动日志查询和高基数调用分组，核对窗口移出、排序、总量、分组和写入唯一性。延迟包含本机 HTTP 处理、查询与结果编码，不含网络传输，实测依赖机器和负载。
+
+完整隔离验证可执行 `WT_ROLLING=1 WT_ADAPTERS=1 WT_MYSQL_TMPFS=2g WT_MILLION=1 ./scripts/test-standalone.sh`。适配器测试使用本地模拟回调和传输，不连接业务服务。

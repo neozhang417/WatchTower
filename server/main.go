@@ -16,7 +16,7 @@ import (
 )
 
 var db *sql.DB
-var projects = map[string][]string{"InterviewAgent": {"rag", "backend", "frontend"}, "ZTimer": {"xtimer"}, "WatchTower": {"server"}}
+var projects = map[string][]string{"InterviewAgent": {"rag", "backend", "frontend"}, "ZTimer": {"ztimer"}, "WatchTower": {"server"}}
 
 func valid(p, s string) bool {
 	for _, v := range projects[p] {
@@ -93,27 +93,28 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	var es []wt.Event
 	token := r.Header.Get("X-Batch")
 	if len(token) > 128 {
-		http.Error(w, "invalid batch ID", 400)
+		reject(w, wt.Event{}, "invalid batch ID", 400)
 		return
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
 	if dec.Decode(&es) != nil || dec.Decode(new(any)) != io.EOF || len(es) > 512 || len(es) == 0 {
-		http.Error(w, "invalid batch", 400)
+		reject(w, wt.Event{}, "invalid batch", 400)
 		return
 	}
 	for i := range es {
 		e := &es[i]
+		e.Service = canonical(e.Project, e.Service)
 		if len(e.Extra.Payload) > 0 {
 			data, err := wt.CleanPayload(e.Extra.Payload)
 			if err != nil {
-				http.Error(w, "invalid payload", 400)
+				reject(w, *e, "invalid payload", 400)
 				return
 			}
 			e.Extra.Payload = data
 		}
-		if !valid(e.Project, e.Service) || e.At <= 0 || e.At > 253402300799999 || !allowed[e.Kind] ||
-			(e.Kind == "log" && !validLevel(e.Level)) || !e.ValidFields() || !e.ValidAnalysis() {
-			http.Error(w, "unknown source", 400)
+		e.PrepareAnalysis()
+		if reason := invalidReason(*e); reason != "" {
+			reject(w, *e, reason, 400)
 			return
 		}
 	}
@@ -121,13 +122,21 @@ func ingest(w http.ResponseWriter, r *http.Request) {
 	if err := persist(es, token, nil, true); err != nil {
 		writeFailures.Add(1)
 		log.Print(err)
-		http.Error(w, "busy", 503)
+		reject(w, es[0], "storage unavailable", 503)
 		return
+	}
+	seen := map[[2]string]bool{}
+	for _, e := range es {
+		key := [2]string{e.Project, e.Service}
+		if !seen[key] {
+			noteBatch(e, "accepted")
+			seen[key] = true
+		}
 	}
 	w.WriteHeader(204)
 }
 
-var allowed = map[string]bool{"rag": true, "llm": true, "in": true, "agent": true, "function": true, "out": true, "metric": true, "resource": true, "log": true}
+var allowed = map[string]bool{"heartbeat": true, "task": true, "wait": true, "rag": true, "llm": true, "in": true, "agent": true, "function": true, "out": true, "metric": true, "resource": true, "log": true}
 
 type Rule struct{ Project, Service, Name, Code string }
 
@@ -151,7 +160,9 @@ func rule(w http.ResponseWriter, r *http.Request) {
 		Rule
 		Codes []string
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&x) != nil || !valid(x.Project, x.Service) || x.Name == "" || utf8.RuneCountInString(x.Name) > 384 || wt.Redact(x.Name) != x.Name {
+	errDecode := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&x)
+	x.Service = canonical(x.Project, x.Service)
+	if errDecode != nil || !valid(x.Project, x.Service) || x.Name == "" || utf8.RuneCountInString(x.Name) > 384 || wt.Redact(x.Name) != x.Name {
 		http.Error(w, "invalid rule", 400)
 		return
 	}
@@ -207,6 +218,7 @@ func routes() http.Handler {
 	for _, method := range []string{"GET", "POST", "PATCH", "DELETE"} {
 		m.HandleFunc(method+" /api/alerts", alerts)
 	}
+	m.HandleFunc("GET /api/diagnostics", diagnostics)
 	m.HandleFunc("GET /api/analysis", analysis)
 	m.HandleFunc("GET /api/traces", traces)
 	m.HandleFunc("GET /api/context", surrounding)
@@ -237,6 +249,10 @@ func routes() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/") {
 			defer queries.observe(time.Now())
+		}
+		if q := r.URL.Query(); r.URL.Path != "/api/debug" && q.Get("service") != canonical(q.Get("project"), q.Get("service")) {
+			q.Set("service", canonical(q.Get("project"), q.Get("service")))
+			r.URL.RawQuery = q.Encode()
 		}
 		m.ServeHTTP(w, r)
 	})

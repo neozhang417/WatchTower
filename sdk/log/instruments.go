@@ -21,7 +21,7 @@ func (t Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	f := Get(r.Context())
 	f.Resource = r.URL.Host
-	ctx, end := Start(With(r.Context(), f), "out", r.Method+" "+r.URL.Host)
+	ctx, end := StartOutcome(With(r.Context(), f), "out", r.Method+" "+r.URL.Host)
 	req := r.Clone(ctx)
 	fields := Get(ctx)
 	if req.Header == nil {
@@ -31,11 +31,13 @@ func (t Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	req.Header.Set("X-Watchtower-Parent", fields.Span)
 	res, err := next.RoundTrip(req)
 	if err != nil {
-		end(err)
-	} else if res.StatusCode >= 400 {
-		end(Code(strconv.Itoa(res.StatusCode)))
+		end(Outcome{Err: err})
 	} else {
-		end(nil)
+		o := Outcome{HTTPStatus: res.StatusCode}
+		if res.StatusCode >= 400 {
+			o.Err = Code(strconv.Itoa(res.StatusCode))
+		}
+		end(o)
 	}
 	return res, err
 }
@@ -62,6 +64,7 @@ type Candidate struct {
 	Selected            bool
 }
 type Retrieval struct {
+	Decision   *Decision `json:",omitempty"`
 	Candidates []Candidate
 	Millis     float64
 }
@@ -81,7 +84,7 @@ func RecordRAG(ctx context.Context, method string, r Retrieval) error {
 	if r.Candidates == nil {
 		r.Candidates = []Candidate{}
 	}
-	if len(r.Candidates) == 0 {
+	if len(r.Candidates) == 0 && (r.Decision == nil || r.Decision.Source != "bypass") {
 		Retain(ctx)
 	}
 	return recordAnalysis(ctx, "rag", method, r.Millis, r)
@@ -90,6 +93,9 @@ func RecordLLM(ctx context.Context, u Usage) error {
 	return recordAnalysis(ctx, "llm", u.Model, u.Millis, u)
 }
 func recordAnalysis(ctx context.Context, kind, name string, ms float64, v any) error {
+	return publishAnalysis(Event{Fields: Get(ctx), Kind: kind, Name: name, Value: ms}, v)
+}
+func publishAnalysis(e Event, v any) error {
 	c := global.Load()
 	if c == nil {
 		return errors.New("watchtower: SDK not initialized")
@@ -98,20 +104,30 @@ func recordAnalysis(ctx context.Context, kind, name string, ms float64, v any) e
 	if err != nil || len(raw) > maxPayload {
 		return ErrPayload
 	}
-	e := Event{Fields: Get(ctx), Kind: kind, Name: name, Value: ms}
-	e.Extra.Payload = raw
-	if !e.ValidAnalysis() {
+	clean, err := CleanPayload(raw)
+	if err != nil {
+		return err
+	}
+	e.Extra.Payload = clean
+	e.PrepareAnalysis()
+	if !e.ValidAnalysis() || !e.ValidFields() {
 		return ErrPayload
 	}
-	c.enqueue(e)
+	c.enqueueClean(e)
 	return nil
 }
 func (e Event) ValidAnalysis() bool {
-	if e.Kind != "llm" && e.Kind != "rag" {
+	if e.Kind != "llm" && e.Kind != "rag" && e.Kind != "task" && e.Kind != "wait" {
 		return true
 	}
 	if e.Name == "" || e.Value < 0 || math.IsInf(e.Value, 0) || math.IsNaN(e.Value) {
 		return false
+	}
+	if e.Kind == "task" {
+		return e.validTask()
+	}
+	if e.Kind == "wait" {
+		return e.validWait()
 	}
 	if e.Kind == "llm" {
 		var u Usage
@@ -119,6 +135,9 @@ func (e Event) ValidAnalysis() bool {
 	}
 	var r Retrieval
 	if json.Unmarshal(e.Extra.Payload, &r) != nil || r.Millis != e.Value {
+		return false
+	}
+	if r.Decision != nil && !r.Decision.valid(r.Candidates) {
 		return false
 	}
 	for _, d := range r.Candidates {

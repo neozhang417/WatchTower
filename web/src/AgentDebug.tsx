@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
+import { Outcome, OutcomeFilters } from "./Outcome";
 import { fmt, time, type Row } from "./types";
 
 type Target = { User: string; Agent: string; Function: string };
 type Grant = Target & { ID: string; Service: string; Expires: number };
-type ListItem = { Trace: string; At: number; Failed: boolean };
+type ListItem = {
+  Trace: string;
+  At: number;
+  Failed: boolean;
+  Degraded: boolean;
+  BusinessFailed: boolean;
+};
 type Detail = { rows: Row[]; truncated: boolean };
 const fields = { User: "用户 ID", Agent: "Agent", Function: "函数" };
 const phases: Record<string, string> = {
@@ -17,6 +24,10 @@ const kinds: Record<string, string> = {
   agent: "Agent",
   function: "函数",
   log: "日志",
+  rag: "检索",
+  llm: "模型",
+  task: "任务",
+  wait: "等待",
 };
 async function api<T>(url: string, opts?: RequestInit): Promise<T> {
   const r = await fetch(url, opts);
@@ -154,7 +165,8 @@ function tree(rows: Row[]) {
       node = { key, row, logs: [], depth: 0, missing: false };
       nodes.set(key, node);
     }
-    if (["log", "rag", "llm"].includes(row.Kind)) node.logs.push(row);
+    if (["log", "rag", "llm", "wait", "task"].includes(row.Kind))
+      node.logs.push(row);
     else node.row = row;
   }
   const children = new Map<string, Node[]>(),
@@ -318,7 +330,12 @@ function Inspector({ detail, span }: { detail: Detail; span?: string }) {
                 >
                   {n.key
                     ? e.Name || e.Function || e.Agent || n.key
-                    : "未关联 Span"}
+                    : "未关联 Span"}{" "}
+                  {e.Extra?.Status && <Outcome row={e} />}{" "}
+                  {n.logs.some((l) => l.Extra?.Status === "DEGRADED") &&
+                    e.Extra?.Status !== "DEGRADED" && (
+                      <small className="warn">含降级</small>
+                    )}
                 </span>
                 <small>
                   {e.Kind === "log"
@@ -346,7 +363,11 @@ function Inspector({ detail, span }: { detail: Detail; span?: string }) {
           {r.Kind === "log" && (
             <p className="warn">仅收到日志，未找到调用事件。</p>
           )}
-          {r.Failed && <p className="danger">失败 · {r.Code}</p>}
+          {(r.Extra?.Status || r.Failed || r.Extra?.Business) && (
+            <p>
+              执行 <Outcome row={r} /> {r.Extra?.Reason}
+            </p>
+          )}
           {r.Kind !== "log" && <Payload row={r} />}
           {!current.logs.length && <p>该节点没有关联日志或调试快照。</p>}
           {current.logs.length > 0 && (
@@ -500,6 +521,7 @@ export default function AgentDebug({
                 defaultValue={filters[k]}
               />
             ))}
+          {!trace && <OutcomeFilters filters={filters} />}
           <button>查询链路</button>
         </form>
       </section>
@@ -542,7 +564,15 @@ export default function AgentDebug({
                         {item.Trace}
                       </button>
                     </td>
-                    <td>{item.Failed ? "含错误" : "未发现错误"}</td>
+                    <td>
+                      {[
+                        item.Failed && "含错误",
+                        item.Degraded && "含降级",
+                        item.BusinessFailed && "业务失败",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "未发现错误"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

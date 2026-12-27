@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,14 +16,18 @@ import (
 )
 
 type Extra struct {
-	Session string            `json:",omitempty"`
-	Round   int               `json:",omitempty"`
-	Started int64             `json:",omitempty"`
-	Payload json.RawMessage   `json:",omitempty"`
-	Phase   string            `json:",omitempty"`
-	Timeout bool              `json:",omitempty"`
-	Retries int               `json:",omitempty"`
-	Tags    map[string]string `json:",omitempty"`
+	Status     string            `json:",omitempty"`
+	Business   string            `json:",omitempty"`
+	Reason     string            `json:",omitempty"`
+	HTTPStatus int               `json:",omitempty"`
+	Session    string            `json:",omitempty"`
+	Round      int               `json:",omitempty"`
+	Started    int64             `json:",omitempty"`
+	Payload    json.RawMessage   `json:",omitempty"`
+	Phase      string            `json:",omitempty"`
+	Timeout    bool              `json:",omitempty"`
+	Retries    int               `json:",omitempty"`
+	Tags       map[string]string `json:",omitempty"`
 }
 type Fields struct {
 	tail                                                             *tailBuffer
@@ -39,8 +42,9 @@ type Event struct {
 	Failed                                       bool
 }
 type Config struct {
-	Sampling     *Sampling
-	DynamicDebug bool
+	HeartbeatInterval time.Duration
+	Sampling          *Sampling
+	DynamicDebug      bool
 	// Optional private per-instance directory. A zero limit defaults to 64 MiB.
 	SpoolDir   string
 	SpoolBytes int64
@@ -71,7 +75,7 @@ type Client struct {
 var global atomic.Pointer[Client]
 
 func Init(project, service string) func() {
-	c := New(Config{Sampling: envSampling(), DynamicDebug: os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off", SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
+	c := New(Config{HeartbeatInterval: envHeartbeat(), Sampling: envSampling(), DynamicDebug: os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off", SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
 	global.Store(c)
 	return func() { global.CompareAndSwap(c, nil); c.Close() }
 }
@@ -103,6 +107,10 @@ func New(cfg Config) *Client {
 		go c.pollDebug()
 	}
 	go c.loop()
+	if cfg.HeartbeatInterval >= time.Second && cfg.Endpoint != "off" && !cfg.LogsOnly {
+		c.Heartbeat("sdk")
+		go c.heartbeats()
+	}
 	return c
 }
 func (c *Client) Dropped() uint64 { return c.dropped.Load() }
@@ -182,6 +190,13 @@ func Metric(ctx context.Context, name string, v float64) {
 	}
 }
 func Start(ctx context.Context, kind, name string) (context.Context, func(error)) {
+	ctx, done := StartOutcome(ctx, kind, name)
+	return ctx, func(err error) { done(Outcome{Err: err}) }
+}
+
+// StartOutcome preserves Start's context and sampling semantics while allowing
+// the caller to report handled failures and an independent business result.
+func StartOutcome(ctx context.Context, kind, name string) (context.Context, func(Outcome)) {
 	f := Get(ctx)
 	if f.Trace == "" {
 		f.Trace = id()
@@ -201,7 +216,7 @@ func Start(ctx context.Context, kind, name string) (context.Context, func(error)
 	ctx = With(ctx, f)
 	start := time.Now()
 	var ended atomic.Bool
-	return ctx, func(err error) {
+	return ctx, func(o Outcome) {
 		if c == nil || ended.Swap(true) {
 			return
 		}
@@ -209,21 +224,18 @@ func Start(ctx context.Context, kind, name string) (context.Context, func(error)
 			defer func() { c.finishTail(f.tail, time.Since(start)) }()
 		}
 		f.Extra.Started = start.UnixMilli()
-		e := Event{Fields: f, Name: name, Kind: kind, Value: float64(time.Since(start)) / 1e6, Failed: err != nil}
-		if err != nil {
+		e := Event{Fields: f, Name: name, Kind: kind, Value: float64(time.Since(start)) / 1e6}
+		e.complete(o)
+		if e.Failed || e.noteworthy() {
 			f.tail.retain()
-			if errors.Is(err, context.DeadlineExceeded) {
-				e.Extra.Timeout = true
-			}
-			e.Code = "ERROR"
-			if code, ok := err.(Code); ok {
-				e.Code = string(code)
-			}
 		}
 		c.enqueue(e)
 		e.Kind = "log"
 		e.Level = "INFO"
-		if err != nil {
+		if e.noteworthy() {
+			e.Level = "WARN"
+		}
+		if e.Failed {
 			e.Level = "ERROR"
 		}
 		r := rank(e.Level)
@@ -246,7 +258,7 @@ func (e Code) Error() string { return string(e) }
 var pool = sync.Pool{New: func() any { return new(Event) }}
 
 func size(e *Event) int64 {
-	n := len(e.Extra.Session) + len(e.Extra.Payload) + len(e.Extra.Phase)
+	n := len(e.Extra.Status) + len(e.Extra.Business) + len(e.Extra.Reason) + len(e.Extra.Session) + len(e.Extra.Payload) + len(e.Extra.Phase)
 	for k, v := range e.Extra.Tags {
 		n += len(k) + len(v) + 8
 	}

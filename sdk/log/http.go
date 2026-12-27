@@ -57,18 +57,21 @@ func HTTP(next http.Handler) http.Handler {
 				base = With(base, f)
 			}
 		}
-		ctx, done := Start(base, "in", r.Method+" "+r.URL.Path)
+		ctx, done := StartOutcome(base, "in", r.Method+" "+r.URL.Path)
 		rec := &recorder{ResponseWriter: w}
 		defer func() {
 			if v := recover(); v != nil {
-				done(Code("panic"))
+				done(Outcome{Err: Code("panic")})
 				panic(v)
 			}
-			if rec.status >= 400 {
-				done(Code(strconv.Itoa(rec.status)))
-			} else {
-				done(nil)
+			if rec.status == 0 {
+				rec.status = 200
 			}
+			o := Outcome{HTTPStatus: rec.status}
+			if rec.status >= 400 {
+				o.Err = Code(strconv.Itoa(rec.status))
+			}
+			done(o)
 		}()
 		next.ServeHTTP(rec, r.WithContext(ctx))
 	})

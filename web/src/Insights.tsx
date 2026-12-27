@@ -1,3 +1,12 @@
+import {
+  type Decision,
+  DecisionDetail,
+  DecisionStats,
+  source,
+  percent,
+} from "./Decision";
+import { Tasks, Waits, type Run, reasons } from "./Timing";
+import Diagnostics from "./Diagnostics";
 import { Payload } from "./AgentDebug";
 import { useEffect, useState, type ReactNode } from "react";
 import { fmt, time, type Row } from "./types";
@@ -7,6 +16,8 @@ type Turn = {
   Round: number;
   Count: number;
   Failed: boolean;
+  Degraded: boolean;
+  BusinessFailed: boolean;
   Start: number;
   End: number;
 };
@@ -34,7 +45,7 @@ type Props = {
   from: number;
   to: number;
   clock: number;
-  open: (trace: string, span?: string) => void;
+  open: (trace: string, span?: string, at?: number) => void;
   change: (mode: string) => void;
 };
 export const sections: Record<string, string> = {
@@ -42,6 +53,8 @@ export const sections: Record<string, string> = {
   rag: "RAG 检索",
   llm: "模型用量",
   runtime: "运行时",
+  wait: "用户等待",
+  task: "任务执行",
 };
 function Grid({ labels, children }: { labels: string; children: ReactNode }) {
   return (
@@ -129,11 +142,13 @@ function Runtime({ rows }: { rows: Row[] }) {
 }
 function Rag({ rows, open }: { rows: Row[]; open: Props["open"] }) {
   const [id, pick] = useState(0);
-  const items = rows.map((e) => ({
+  const entries = rows.map((e) => ({
     e,
+    decision: (e.Extra?.Payload as { Decision?: Decision }).Decision,
     docs: (e.Extra?.Payload as { Candidates: Doc[] }).Candidates || [],
   }));
-  const chosen = items.find((x) => x.e.ID === id) || items[0];
+  const items = entries.filter((x) => x.decision?.Source !== "bypass");
+  const chosen = entries.find((x) => x.e.ID === id) || entries[0];
   const count = items.reduce((n, x) => n + x.docs.length, 0);
   const duplicates = items.reduce(
     (n, x) => n + x.docs.length - new Set(x.docs.map((d) => d.ID)).size,
@@ -160,14 +175,21 @@ function Rag({ rows, open }: { rows: Row[]; open: Props["open"] }) {
       <Stat
         values={{
           检索次数: items.length,
-          零命中率:
-            fmt(
-              (100 * items.filter((x) => !x.docs.length).length) / items.length,
-            ) + "%",
-          平均召回: count / items.length,
+          零命中率: percent(
+            items.filter((x) => !x.docs.length).length,
+            items.length,
+          ),
+          平均召回: fmt(items.length ? count / items.length : null),
           文档重复率: count ? fmt((100 * duplicates) / count) + "%" : "—",
-          "平均耗时 ms": rows.reduce((n, e) => n + e.Value, 0) / rows.length,
+          "平均耗时 ms": fmt(
+            items.length
+              ? items.reduce((n, x) => n + x.e.Value, 0) / items.length
+              : null,
+          ),
         }}
+      />
+      <DecisionStats
+        decisions={entries.flatMap((x) => (x.decision ? [x.decision] : []))}
       />
       <Grid labels="检索方式|检索次数|平均耗时 ms|平均召回|零命中">
         {Array.from(methods, ([k, x]) => (
@@ -189,9 +211,9 @@ function Rag({ rows, open }: { rows: Row[]; open: Props["open"] }) {
         ))}
       </div>
       <div className="split-data">
-        <Grid labels="时间|检索方式|耗时 ms|召回">
+        <Grid labels="时间|检索方式|耗时 ms|召回|决策">
           <>
-            {items.map(({ e, docs }) => (
+            {entries.map(({ e, docs, decision }) => (
               <tr key={e.ID} className={e === chosen.e ? "active" : ""}>
                 <td>
                   <button className="link" onClick={() => pick(e.ID)}>
@@ -201,6 +223,10 @@ function Rag({ rows, open }: { rows: Row[]; open: Props["open"] }) {
                 <td>{e.Name}</td>
                 <td>{fmt(e.Value)}</td>
                 <td>{docs.length}</td>
+                <td className={e.Extra?.Status === "DEGRADED" ? "warn" : ""}>
+                  {source(decision)}{" "}
+                  {e.Extra?.Status === "DEGRADED" ? "· 降级" : ""}
+                </td>
               </tr>
             ))}
           </>
@@ -217,6 +243,7 @@ function Rag({ rows, open }: { rows: Row[]; open: Props["open"] }) {
               </button>
             )}
           </div>
+          <DecisionDetail value={chosen.decision} />
           {chosen.docs.length ? (
             <Grid labels="文档 ID|BM25|向量|融合|相似度|采用">
               {chosen.docs.map((d, i) => (
@@ -230,7 +257,7 @@ function Rag({ rows, open }: { rows: Row[]; open: Props["open"] }) {
                 </tr>
               ))}
             </Grid>
-          ) : (
+          ) : chosen.decision?.Source === "bypass" ? null : (
             <section className="empty">本次检索未召回文档</section>
           )}
         </div>
@@ -311,7 +338,10 @@ export default function Insights({
   change,
 }: Props) {
   const [filter, apply] = useState<Record<string, string>>({});
-  const [data, set] = useState<{ rows: Row[] | Turn[]; truncated: boolean }>();
+  const [data, set] = useState<{
+    rows: Row[] | Turn[] | Run[];
+    truncated: boolean;
+  }>();
   const [error, fail] = useState(false);
   useEffect(() => {
     const ctl = new AbortController();
@@ -355,14 +385,19 @@ export default function Insights({
             );
           }}
         >
-          {mode !== "runtime" && (
+          {mode === "task" && (
+            <button type="button" onClick={() => change("metric")}>
+              ← 业务指标
+            </button>
+          )}
+          {mode !== "runtime" && mode !== "task" && (
             <select
               aria-label="分析类型"
               value={mode}
               onChange={(e) => change(e.target.value)}
             >
               {Object.entries(sections)
-                .filter(([k]) => k !== "runtime")
+                .filter(([k]) => k !== "runtime" && k !== "task")
                 .map(([k, v]) => (
                   <option key={k} value={k}>
                     {v}
@@ -371,19 +406,34 @@ export default function Insights({
             </select>
           )}
           {Object.entries(
-            mode === "runtime"
-              ? { service: "服务", name: "指标名" }
-              : {
-                  session: "会话 ID",
-                  user: "用户 ID",
-                  agent: "Agent",
-                  ...(mode !== "sessions"
-                    ? { name: mode === "rag" ? "检索方式" : "模型" }
-                    : {}),
-                },
-          ).map(([k, v]) => (
-            <input key={k} name={k} aria-label={v} placeholder={v} />
-          ))}
+            mode === "task"
+              ? { task: "任务 ID" }
+              : mode === "runtime"
+                ? { service: "服务", name: "指标名" }
+                : {
+                    session: "会话 ID",
+                    user: "用户 ID",
+                    agent: "Agent",
+                    ...(mode === "wait"
+                      ? { name: "等待结果" }
+                      : mode !== "sessions"
+                        ? { name: mode === "rag" ? "检索方式" : "模型" }
+                        : {}),
+                  },
+          ).map(([k, v]) =>
+            mode === "wait" && k === "name" ? (
+              <select key={k} name={k} aria-label="等待结果">
+                <option value="">全部等待结果</option>
+                {Object.entries(reasons).map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input key={k} name={k} aria-label={v} placeholder={v} />
+            ),
+          )}
           <button>查询</button>
           <button type="reset" onClick={() => apply({})}>
             清空
@@ -401,6 +451,7 @@ export default function Insights({
           </small>
         )}
       </div>
+      {mode === "runtime" && <Diagnostics project={project} clock={clock} />}
       {data?.truncated && (
         <p className="warn">
           达到查询上限，统计仅覆盖最近 {rows?.length} 条，请缩小时间范围。
@@ -412,6 +463,10 @@ export default function Insights({
         <p>查询中…</p>
       ) : !rows.length ? (
         <section className="empty">当前范围暂无记录</section>
+      ) : mode === "task" ? (
+        <Tasks rows={data!.rows as Run[]} open={open} />
+      ) : mode === "wait" ? (
+        <Waits rows={rows} open={open} />
       ) : mode === "runtime" ? (
         <Runtime rows={rows} />
       ) : mode === "rag" ? (
@@ -536,7 +591,15 @@ function Sessions({
             <td>{time(x.Start)}</td>
             <td>{time(x.End)}</td>
             <td>{x.Count}</td>
-            <td>{x.Failed ? "含错误" : "正常"}</td>
+            <td>
+              {[
+                x.Failed && "含错误",
+                x.Degraded && "含降级",
+                x.BusinessFailed && "业务失败",
+              ]
+                .filter(Boolean)
+                .join(" · ") || "正常"}
+            </td>
             <td>
               <button onClick={() => pick(x)}>回放本轮</button>
             </td>

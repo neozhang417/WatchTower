@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 	wt "watchtower.local/sdk/log"
@@ -17,7 +18,7 @@ type alarm struct {
 	Threshold                         float64
 	Minutes                           int
 	Active                            bool
-	Muted, Changed                    int64
+	Muted, Changed, Created           int64
 	Last                              sql.NullFloat64
 }
 type transition struct {
@@ -26,10 +27,10 @@ type transition struct {
 	Value                           float64
 }
 
-const alarmCols = "id,project,service,indicator,keyword,threshold,minutes_window,active,muted,changed,observed_value"
+const alarmCols = "id,project,service,indicator,keyword,threshold,minutes_window,active,muted,changed,observed_value,created"
 
 var alarmLock sync.Mutex
-var signals = map[string]bool{"errorRate": true, "p99": true, "cpu": true, "memory": true, "keyword": true, "dropped": true, "agent": true, "zero": true}
+var signals = map[string]bool{"heartbeat": true, "noData": true, "business": true, "degraded": true, "errorRate": true, "p99": true, "cpu": true, "memory": true, "keyword": true, "dropped": true, "agent": true, "zero": true}
 
 func alarmList(project string) ([]alarm, error) {
 	q := "SELECT " + alarmCols + " FROM alarm_rules"
@@ -46,7 +47,7 @@ func alarmList(project string) ([]alarm, error) {
 	a := []alarm{}
 	for rows.Next() {
 		var x alarm
-		if err = rows.Scan(&x.ID, &x.Project, &x.Service, &x.Signal, &x.Keyword, &x.Threshold, &x.Minutes, &x.Active, &x.Muted, &x.Changed, &x.Last); err != nil {
+		if err = rows.Scan(&x.ID, &x.Project, &x.Service, &x.Signal, &x.Keyword, &x.Threshold, &x.Minutes, &x.Active, &x.Muted, &x.Changed, &x.Last, &x.Created); err != nil {
 			return nil, err
 		}
 		a = append(a, x)
@@ -60,11 +61,31 @@ func alarmValue(x alarm, now int64) (sql.NullFloat64, error) {
 	var selectSQL string
 	switch x.Signal {
 	case "errorRate", "p99":
-		scope += " AND kind='in' AND NOT (failed=1 AND EXISTS (SELECT 1 FROM rules r WHERE r.project=events.project AND r.service=events.service AND r.name=events.name AND r.code=events.code))"
+		scope += " AND kind='in' AND " + statusSQL + " NOT IN ('SKIPPED','CANCELLED') AND NOT (failed=1 AND EXISTS (SELECT 1 FROM rules r WHERE r.project=events.project AND r.service=events.service AND r.name=events.name AND r.code=events.code))"
 		selectSQL = "SELECT 100*AVG(failed)" + scope
 		if x.Signal == "p99" {
 			selectSQL = "SELECT MIN(value) FROM (SELECT value,CUME_DIST() OVER(ORDER BY value) AS quant" + scope + ") ranked WHERE quant>=0.99"
 		}
+	case "heartbeat", "noData":
+		if x.Signal == "heartbeat" {
+			scope += " AND kind='heartbeat'"
+		} else {
+			scope += " AND kind<>'heartbeat'"
+		}
+		if x.Keyword != "" {
+			scope += " AND name=?"
+			args = append(args, x.Keyword)
+		}
+		// Use presence, not count: one fresh sample is enough to recover.
+		selectSQL = "SELECT NOT EXISTS(SELECT 1" + scope + ")"
+	case "business", "degraded":
+		scope += " AND kind IN ('in','out','agent','function')"
+		if x.Signal == "business" {
+			scope += " AND " + businessSQL + "='ERROR'"
+		} else {
+			scope += " AND " + statusSQL + "='DEGRADED'"
+		}
+		selectSQL = "SELECT COUNT(*)" + scope
 	case "keyword":
 		selectSQL = "SELECT COUNT(*)" + scope + " AND kind='log' AND instr(message,?)>0"
 		args = append(args, x.Keyword)
@@ -80,7 +101,7 @@ func alarmValue(x alarm, now int64) (sql.NullFloat64, error) {
 	case "agent":
 		selectSQL = "SELECT COUNT(*)" + scope + " AND kind='agent' AND failed=1"
 	case "zero":
-		selectSQL = "SELECT COUNT(*)" + scope + " AND kind='rag' AND (COALESCE(JSON_LENGTH(extra,'$.Payload.Candidates'),0)=0 OR JSON_TYPE(JSON_EXTRACT(extra,'$.Payload.Candidates'))='NULL')"
+		selectSQL = "SELECT COUNT(*)" + scope + " AND kind='rag' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Payload.Decision.Source')),'') <> 'bypass' AND (COALESCE(JSON_LENGTH(extra,'$.Payload.Candidates'),0)=0 OR JSON_TYPE(JSON_EXTRACT(extra,'$.Payload.Candidates'))='NULL')"
 	}
 	err := db.QueryRow(selectSQL, args...).Scan(&v)
 	return v, err
@@ -98,6 +119,9 @@ func evaluate(now int64) error {
 			return err
 		}
 		active := x.Active
+		if (x.Signal == "heartbeat" || x.Signal == "noData") && !x.Active && now < x.Created+int64(x.Minutes)*60000 && v.Valid && v.Float64 == 1 {
+			v.Valid = false
+		}
 		if v.Valid && now >= x.Muted {
 			active = v.Float64 > x.Threshold
 		}
@@ -146,16 +170,26 @@ func alerts(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid", 400)
 			return
 		}
+		x.Service = canonical(p, x.Service)
 		var err error
 		alarmLock.Lock()
 		defer alarmLock.Unlock()
 		switch r.Method {
 		case "POST":
+			var since int64
+			if x.Signal == "heartbeat" || x.Signal == "noData" {
+				x.Threshold = 0
+				x.Keyword = strings.TrimSpace(x.Keyword)
+				if x.Signal == "heartbeat" && x.Keyword == "" {
+					x.Keyword = "sdk"
+				}
+				since = time.Now().UnixMilli()
+			}
 			if (!valid(p, x.Service) && !(x.Service == "WSL" && (x.Signal == "cpu" || x.Signal == "memory"))) || !signals[x.Signal] || x.Minutes < 1 || x.Minutes > 60 || x.Threshold < 0 || math.IsNaN(x.Threshold) || len(x.Keyword) > 128 || wt.Redact(x.Keyword) != x.Keyword || x.Signal == "keyword" && x.Keyword == "" {
 				http.Error(w, "bad rule", 400)
 				return
 			}
-			_, err = db.Exec("INSERT INTO alarm_rules(project,service,indicator,keyword,threshold,minutes_window) VALUES(?,?,?,?,?,?)", p, x.Service, x.Signal, x.Keyword, x.Threshold, x.Minutes)
+			_, err = db.Exec("INSERT INTO alarm_rules(project,service,indicator,keyword,threshold,minutes_window,created) VALUES(?,?,?,?,?,?,?)", p, x.Service, x.Signal, x.Keyword, x.Threshold, x.Minutes, since)
 		case "PATCH":
 			until := int64(0)
 			if x.Muted > 0 {

@@ -60,7 +60,7 @@ func (c *Client) capture(e Event) bool {
 	if b.done {
 		return false
 	}
-	if e.Failed || e.Level == "ERROR" || e.Extra.Timeout || e.Code == "TIMEOUT" || c.matches(e.Fields) {
+	if e.noteworthy() || e.Failed || e.Level == "ERROR" || e.Extra.Timeout || e.Code == "TIMEOUT" || c.matches(e.Fields) {
 		b.keep = true
 	}
 	if e.Kind != "log" || e.Level == "ERROR" {

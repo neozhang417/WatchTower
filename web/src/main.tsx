@@ -7,6 +7,7 @@ import AgentDebug, { Payload } from "./AgentDebug";
 import { LogTools, ContextRows, highlight } from "./LogTools";
 import { Alerts, useAlerts } from "./Alerts";
 import Insights from "./Insights";
+import { Outcome, OutcomeFilters } from "./Outcome";
 import Trend from "./Trend";
 import "./style.css";
 
@@ -39,6 +40,8 @@ const labels: Record<string, string> = {
   expr: "高级查询",
   q: "关键词",
   failed: "仅失败",
+  status: "执行状态",
+  business: "业务结果",
 };
 type Dict = Record<string, string>;
 type View = {
@@ -66,7 +69,13 @@ function App() {
     (x) => x.Active && x.Muted <= Date.now(),
   ).length;
   const mode =
-    tab === "runtime" ? "runtime" : group === "name" ? "sessions" : group;
+    kind === "task"
+      ? "task"
+      : tab === "runtime"
+        ? "runtime"
+        : group === "name"
+          ? "sessions"
+          : group;
   const log = tab === "log",
     resource = tab === "resource",
     metric = tab === "metric",
@@ -244,6 +253,7 @@ function App() {
     if (
       !project ||
       !ok ||
+      kind === "task" ||
       ["debug", "analysis", "runtime", "alerts"].includes(tab)
     )
       return;
@@ -447,7 +457,7 @@ function App() {
       <main>
         {tab === "alerts" ? (
           <Alerts key={project} state={alarms} project={project} />
-        ) : tab === "analysis" || tab === "runtime" ? (
+        ) : tab === "analysis" || tab === "runtime" || kind === "task" ? (
           !ok ? (
             <p role="alert">请选择有效时间</p>
           ) : (
@@ -459,11 +469,25 @@ function App() {
                 clock={clock}
                 from={from}
                 to={to}
-                change={(group) => change({ ...view, group })}
-                open={(trace, span) =>
+                change={(group) =>
+                  change(
+                    group === "metric"
+                      ? { ...initial("metric"), window: view.window }
+                      : { ...view, group },
+                  )
+                }
+                open={(trace, span, at) =>
                   change(
                     {
                       ...initial("debug"),
+                      ...(at && (at < from || at >= to)
+                        ? {
+                            window: [
+                              Math.max(0, at - 1800000),
+                              Math.min(at + 1800000, 253402300799999),
+                            ] as [number, number],
+                          }
+                        : {}),
                       filters: { trace, span: span || "" },
                     },
                     true,
@@ -538,6 +562,7 @@ function App() {
                     </option>
                   ))}
                 </select>
+                {call && <OutcomeFilters filters={f} onChange={filter} />}
                 {log && (
                   <select
                     aria-label="日志级别"
@@ -558,6 +583,19 @@ function App() {
                     <option>CPU (%)</option>
                     <option value="RSS (MiB)">内存 (MiB)</option>
                   </select>
+                )}
+                {metric && (
+                  <button
+                    onClick={() =>
+                      change({
+                        ...initial("metric"),
+                        kind: "task",
+                        window: view.window,
+                      })
+                    }
+                  >
+                    任务执行
+                  </button>
                 )}
                 {metric && (
                   <select
@@ -656,11 +694,13 @@ function App() {
                     {group.startsWith("tag.") && (
                       <option value={group}>{group}</option>
                     )}
-                    {dims.map((d) => (
-                      <option key={d} value={d}>
-                        按{metric && d === "name" ? "指标" : labels[d]}分组
-                      </option>
-                    ))}
+                    {(call ? [...dims, "status", "business"] : dims).map(
+                      (d) => (
+                        <option key={d} value={d}>
+                          按{metric && d === "name" ? "指标" : labels[d]}分组
+                        </option>
+                      ),
+                    )}
                   </select>
                 )}
                 <div className="spacer" />
@@ -676,7 +716,15 @@ function App() {
                       Object.hasOwn(tabs, target.tab) &&
                       target.filters
                     )
-                      change(target);
+                      change(
+                        project === "ZTimer" &&
+                          target.filters.service === "xtimer"
+                          ? {
+                              ...target,
+                              filters: { ...target.filters, service: "ztimer" },
+                            }
+                          : target,
+                      );
                   }}
                 >
                   <option value="">已存监控项</option>
@@ -798,6 +846,18 @@ function App() {
                     {[
                       ["请求总量", fmt(total)],
                       ["成功量", fmt(t.Success)],
+                      ...(t.BusinessSuccess +
+                        t.BusinessFailed +
+                        t.Degraded +
+                        t.Inactive >
+                      0
+                        ? [
+                            ["业务成功", fmt(t.BusinessSuccess)],
+                            ["业务失败", fmt(t.BusinessFailed)],
+                            ["降级", fmt(t.Degraded)],
+                            ["跳过及取消", fmt(t.Inactive)],
+                          ]
+                        : []),
                       ["失败量", fmt(t.Failed)],
                       [
                         "成功率",
@@ -1091,15 +1151,17 @@ function RecordLine({
   rule: (r: Rule, del?: boolean, codes?: string[]) => void;
   filter: (k: string, v: string, h: boolean) => void;
 }) {
-  const state = log
-    ? e.Level
-    : call
-      ? e.Ignored
-        ? "已忽略"
-        : e.Failed
-          ? e.Code || "失败"
-          : "成功"
-      : fmt(e.Value) + unit;
+  const state = log ? (
+    e.Level
+  ) : call ? (
+    e.Ignored ? (
+      "已忽略"
+    ) : (
+      <Outcome row={e} />
+    )
+  ) : (
+    fmt(e.Value) + unit
+  );
   const more = detail === e.ID;
   return (
     <>
@@ -1128,7 +1190,7 @@ function RecordLine({
                 : ""
           }
         >
-          {state}
+          {state} {more && e.Extra?.Reason && <div>{e.Extra.Reason}</div>}
         </td>
         <td className="msg">
           {log

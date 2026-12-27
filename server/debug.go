@@ -21,7 +21,7 @@ type debugStore struct {
 
 func (d *debugStore) serve(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, svc := q.Get("project"), q.Get("service")
+	p, svc := q.Get("project"), canonical(q.Get("project"), q.Get("service"))
 	if projects[p] == nil || (svc != "" && !valid(p, svc)) {
 		http.Error(w, "invalid scope", 400)
 		return
@@ -74,6 +74,10 @@ func (d *debugStore) serve(w http.ResponseWriter, r *http.Request) {
 	out := []wt.DebugRule{}
 	for _, rule := range d.rules {
 		if rule.Project == p && (svc == "" || rule.Service == svc) {
+			// Legacy clients compare the returned grant against their local config.
+			if r.Method == "GET" && svc != "" {
+				rule.Service = q.Get("service")
+			}
 			out = append(out, rule)
 		}
 	}
@@ -91,6 +95,11 @@ func scanEvent(rows *sql.Rows) (Row, error) {
 	return e, err
 }
 
+const businessSQL = "JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Business'))"
+const statusSQL = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Status')),IF(kind IN ('in','out','agent','function'),IF(failed,IF(code='TIMEOUT' OR JSON_EXTRACT(extra,'$.Timeout')=true,'TIMEOUT','ERROR'),'SUCCESS'),''))"
+const degradedSQL = "COALESCE(MAX(" + statusSQL + "='DEGRADED'),0)"
+const businessErrorSQL = "COALESCE(MAX(" + businessSQL + "='ERROR'),0)"
+
 func traces(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	p, trace := q.Get("project"), q.Get("trace")
@@ -100,10 +109,10 @@ func traces(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid trace query", 400)
 		return
 	}
-	where := "project=? AND at>=? AND at<? AND kind IN ('in','agent','function','out','log','rag','llm') AND trace NOT IN ('','[敏感内容已隐藏]')"
+	where := "project=? AND at>=? AND at<? AND kind IN ('in','agent','function','out','log','rag','llm','task','wait') AND trace NOT IN ('','[敏感内容已隐藏]')"
 	args := []any{p, lo, hi}
 	if p == "ZTimer" {
-		where += " AND service='xtimer'"
+		where += " AND service='ztimer'"
 	}
 	if trace == "" {
 		for _, col := range []string{"user", "agent", "func", "service"} {
@@ -112,21 +121,38 @@ func traces(w http.ResponseWriter, r *http.Request) {
 				args = append(args, v)
 			}
 		}
-		rows, err := db.QueryContext(r.Context(), "SELECT trace,MAX(at),MAX(failed OR level='ERROR') FROM events WHERE "+where+" GROUP BY trace ORDER BY MAX(at) DESC, trace LIMIT 50", args...)
+		having := " HAVING 1"
+		if s := q.Get("status"); s != "" {
+			if !wt.ValidStatus(s) {
+				http.Error(w, "status", 400)
+				return
+			}
+			having += " AND MAX(" + statusSQL + "=?)"
+			args = append(args, s)
+		}
+		if b := q.Get("business"); b != "" {
+			if !wt.ValidBusiness(b) {
+				http.Error(w, "business", 400)
+				return
+			}
+			having += " AND MAX(" + businessSQL + "=?)"
+			args = append(args, b)
+		}
+		rows, err := db.QueryContext(r.Context(), "SELECT trace,MAX(at),MAX(failed OR level='ERROR'),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" GROUP BY trace"+having+" ORDER BY MAX(at) DESC, trace LIMIT 50", args...)
 		if err != nil {
 			http.Error(w, "trace list failed", 500)
 			return
 		}
 		defer rows.Close()
 		type item struct {
-			Trace  string
-			At     int64
-			Failed bool
+			Trace                            string
+			At                               int64
+			Failed, Degraded, BusinessFailed bool
 		}
 		list := []item{}
 		for rows.Next() {
 			var x item
-			if rows.Scan(&x.Trace, &x.At, &x.Failed) != nil {
+			if rows.Scan(&x.Trace, &x.At, &x.Failed, &x.Degraded, &x.BusinessFailed) != nil {
 				http.Error(w, "decode failed", 500)
 				return
 			}

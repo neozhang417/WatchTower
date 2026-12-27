@@ -72,7 +72,7 @@ const assert = require("node:assert/strict");
         Kind: "in",
         Name: "other-project",
         Project: "ZTimer",
-        Service: "xtimer",
+        Service: "ztimer",
       },
     ]);
     await btn("刷新").click();
@@ -350,9 +350,202 @@ const assert = require("node:assert/strict");
     p.once("dialog", (d) => d.accept());
     await btn("删除规则").click();
     await p.getByText("暂无告警规则").waitFor();
+    const helper = require("node:fs").readFileSync(
+      require("node:path").join(__dirname, "../sdk/browser/wait.mjs"),
+      "utf8",
+    );
+    const measurements = await p.evaluate(async (code) => {
+      const { beginWait } = await import(
+        "data:text/javascript;charset=utf-8," + encodeURIComponent(code)
+      );
+      const values = [];
+      const stopped = beginWait(() => values.push(-1));
+      stopped.rendered();
+      stopped.cancel();
+      await new Promise((resolve) => {
+        const wait = beginWait((ms) => {
+          values.push(ms);
+          resolve();
+        });
+        const output = document.createElement("output");
+        output.textContent = "first content";
+        document.body.appendChild(output);
+        wait.rendered();
+        wait.rendered();
+      });
+      return values;
+    }, helper);
+    assert.equal(measurements.length, 1);
+    assert.ok(measurements[0] > 0);
+    const t = Date.now() - 5000;
+    await send(
+      [
+        {
+          Kind: "agent",
+          Name: "decision-node",
+          Span: "decision",
+          Trace: "degraded-trace",
+          Extra: {
+            Status: "DEGRADED",
+            Business: "ERROR",
+            Reason: "callback failed",
+            HTTPStatus: 503,
+          },
+        },
+        {
+          Kind: "rag",
+          Name: "fusion-probe",
+          Trace: "degraded-trace",
+          Span: "decision",
+          Extra: {
+            Payload: {
+              Candidates: [
+                { ID: "selected-demo", Selected: true, Score: 0.84 },
+              ],
+              Decision: {
+                Source: "document",
+                Routes: [
+                  { Name: "Milvus", Status: "SUCCESS", Hits: 2, Millis: 6 },
+                ],
+                SelectedBy: ["Milvus"],
+                AfterDedup: 2,
+                Rerank: {
+                  Name: "cross",
+                  Status: "TIMEOUT",
+                  Reason: "use original order",
+                  Millis: 123,
+                },
+              },
+            },
+          },
+        },
+        {
+          Kind: "rag",
+          Name: "design-probe",
+          Extra: {
+            Payload: {
+              Candidates: [],
+              Decision: { Source: "bypass", Reason: "design" },
+            },
+          },
+        },
+        {
+          Kind: "wait",
+          Name: "visible",
+          Extra: {
+            Session: "roundtrip",
+            Round: 1,
+            Payload: {
+              ModelStart: 2,
+              FirstContent: 22,
+              FirstPush: 24,
+              Visible: 41,
+              Thinking: 12345,
+            },
+          },
+        },
+        {
+          Kind: "wait",
+          Name: "pushed",
+          Extra: {
+            Session: "not-confirmed",
+            Round: 2,
+            Payload: { FirstPush: 15 },
+          },
+        },
+        ...[
+          "planned",
+          "queued",
+          "started",
+          "callback",
+          "writeback",
+          "finished",
+        ].map((Name, i) => ({
+          Kind: "task",
+          Project: "ZTimer",
+          Service: "ztimer",
+          Name,
+          Task: "zt-job",
+          Value: i,
+          Extra: {
+            Status: "SUCCESS",
+            Business: i === 5 ? "ERROR" : "",
+            Payload: {
+              Scheduled: t,
+              Occurred: t + i * 10,
+              Attempt: i ? "exec-a" : "",
+              GraceMillis: 100,
+            },
+          },
+        })),
+        {
+          Kind: "task",
+          Project: "ZTimer",
+          Service: "xtimer",
+          Name: "planned",
+          Task: "zt-late",
+          Extra: {
+            Payload: { Scheduled: t, Occurred: t - 1000, GraceMillis: 100 },
+          },
+        },
+      ],
+      t,
+    );
+    await btn("Agent 调试").click();
+    await label("执行状态").selectOption("DEGRADED");
+    await label("业务结果").selectOption("ERROR");
+    await btn("查询链路").click();
+    await btn("degraded-trace").click();
+    await p
+      .locator(".node-detail")
+      .getByText(/callback failed/)
+      .first()
+      .waitFor();
+    assert.match(await p.locator(".node-detail").innerText(), /业务失败/);
+    await btn("AI 分析").click();
+    await label("分析类型").selectOption("rag");
+    await p.getByText(/重排降级 100%/).waitFor();
+    await p
+      .locator("tr")
+      .filter({ hasText: "fusion-probe" })
+      .getByRole("button")
+      .click();
+    await p.getByText("use original order", { exact: true }).waitFor();
+    await p.getByText("selected-demo", { exact: true }).waitFor();
+    await label("分析类型").selectOption("wait");
+    await p.getByText(/平均等待 41 ms/).waitFor();
+    await p
+      .getByRole("cell", { name: "已推送，未确认显示", exact: true })
+      .waitFor();
+    assert.match(
+      await p.locator("tr").filter({ hasText: "roundtrip" }).innerText(),
+      /12,345.*2.*20.*2.*24.*41/s,
+    );
+    await label("等待结果").selectOption("pushed");
+    await btn("查询").click();
+    await p.getByText(/浏览器确认 0 \/ 1/).waitFor();
+    assert.equal(await p.getByRole("cell", { name: "roundtrip" }).count(), 0);
+    await p.getByRole("cell", { name: "not-confirmed", exact: true }).waitFor();
+    await btn("运行监控").click();
+    await p.getByText("已接收", { exact: true }).first().waitFor();
+    await btn("告警管理").click();
+    await label("监测指标").selectOption("heartbeat");
+    await label("监测名称").fill("scheduler");
+    await btn("新增规则").click();
+    await p.getByText(/心跳中断 scheduler/).waitFor();
+    await label("项目").selectOption("ZTimer");
+    await btn("业务监控").click();
+    await btn("任务执行").click();
+    await btn("zt-job").click();
+    await p.getByText("HTTP 回调", { exact: true }).waitFor();
+    await label("任务状态").selectOption("missing");
+    await btn("zt-late").waitFor();
+    assert.equal(await btn("zt-job").count(), 0);
+    await btn("← 业务指标").click();
+    await btn("任务执行").waitFor();
     assert.deepEqual(errors, []);
     console.log(
-      "Browser OK: nine tabs, alerts, AI analysis, runtime, advanced filters, waterfall, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
+      "Browser OK: diagnostics, outcomes, RAG decisions, waiting time, task lifecycle, heartbeat, nine tabs, alerts, AI analysis, runtime, advanced filters, waterfall, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
     );
   } finally {
     await browser.close();

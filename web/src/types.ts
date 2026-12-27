@@ -1,6 +1,10 @@
 export type Stats = {
   Label: string;
   Count: number;
+  BusinessSuccess: number;
+  BusinessFailed: number;
+  Degraded: number;
+  Inactive: number;
   Timeouts: number;
   Retries: number;
   Success: number;
@@ -20,6 +24,10 @@ export type Rule = {
 export type Row = Rule & {
   Kind: string;
   Extra?: {
+    Status?: string;
+    Business?: string;
+    Reason?: string;
+    HTTPStatus?: number;
     Session?: string;
     Round?: number;
     Started?: number;

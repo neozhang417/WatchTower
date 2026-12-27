@@ -16,21 +16,38 @@ type Row struct {
 	Ignored bool
 }
 type Stats struct {
-	Label                           string
-	Timeouts, Retries               int
-	Count, Failed, Ignored, Success int
-	P95, P99, Avg, Max              float64
-	values                          []float64
+	Label                                               string
+	Inactive, BusinessSuccess, BusinessFailed, Degraded int
+	Timeouts, Retries                                   int
+	Count, Failed, Ignored, Success                     int
+	P95, P99, Avg, Max                                  float64
+	values                                              []float64
 }
 
 func (s *Stats) add(e Row) {
 	s.Count++
+	if e.Extra.Business == wt.Success {
+		s.BusinessSuccess++
+	}
+	if e.Extra.Business == wt.Failure {
+		s.BusinessFailed++
+	}
+	if e.Extra.Status == wt.Degraded {
+		s.Degraded++
+	}
 	if e.Ignored {
 		s.Ignored++
 		return
 	}
-	if e.Extra.Timeout || strings.EqualFold(e.Code, "TIMEOUT") {
+	if e.Extra.Status == wt.Skipped || e.Extra.Status == wt.Cancelled {
+		s.Inactive++
+		return
+	}
+	if e.Extra.Timeout || e.Extra.Status == wt.Timeout || strings.EqualFold(e.Code, "TIMEOUT") {
 		s.Timeouts++
+	}
+	if e.Extra.Status == wt.Retry && e.Extra.Retries == 0 {
+		s.Retries++
 	}
 	s.Retries += e.Extra.Retries
 	if e.Failed {
@@ -58,6 +75,19 @@ func field(e Row, k string) string {
 		return e.Extra.Tags[k[4:]]
 	}
 	switch k {
+	case "business":
+		return e.Extra.Business
+	case "status":
+		if e.Extra.Status == "" {
+			if e.Failed {
+				if e.Code == "TIMEOUT" || e.Extra.Timeout {
+					return wt.Timeout
+				}
+				return wt.Failure
+			}
+			return wt.Success
+		}
+		return e.Extra.Status
 	case "name":
 		return e.Name
 	case "service":
@@ -105,7 +135,7 @@ func query(w http.ResponseWriter, r *http.Request) {
 	}
 	scope := "project=? AND kind=?"
 	if p == "ZTimer" {
-		scope += " AND service IN ('xtimer','WSL')"
+		scope += " AND service IN ('ztimer','WSL')"
 	}
 	where := scope
 	args := []any{p, k}
@@ -114,6 +144,14 @@ func query(w http.ResponseWriter, r *http.Request) {
 			where += " AND " + col + "=?"
 			args = append(args, v)
 		}
+	}
+	if s := q.Get("status"); s != "" {
+		where += " AND " + statusSQL + "=?"
+		args = append(args, s)
+	}
+	if b := q.Get("business"); b != "" {
+		where += " AND " + businessSQL + "=?"
+		args = append(args, b)
 	}
 	if raw := q.Get("expr"); raw != "" {
 		clause, params, err := expression(raw)
