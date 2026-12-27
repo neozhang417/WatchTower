@@ -24,6 +24,9 @@ export type Rule = {
 export type Row = Rule & {
   Kind: string;
   Extra?: {
+    Site?: string;
+    ErrorType?: string;
+    Completion?: boolean;
     Status?: string;
     Business?: string;
     Reason?: string;

@@ -3,6 +3,7 @@ package log
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 // Outcome describes one completed operation. Business is optional and never
@@ -52,6 +53,9 @@ func (e *Event) complete(o Outcome) {
 		e.Extra.Timeout = true
 	}
 	if e.Failed {
+		if o.Err != nil {
+			e.Extra.ErrorType = fmt.Sprintf("%T", o.Err)
+		}
 		e.Code = s
 		if code, ok := o.Err.(Code); ok {
 			e.Code = string(code)

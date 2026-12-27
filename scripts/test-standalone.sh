@@ -11,6 +11,7 @@ go vet ./server/... ./sdk/...
 if [[ "${WT_ADAPTERS:-0}" == 1 ]]; then
   (cd sdk/adapters && export GOWORK=off && go test -race -count=1 ./... && go vet ./...)
 fi
+node --experimental-strip-types --test web/traceDiff.test.mjs
 (cd web && npm ci --prefer-offline --no-audit --no-fund && npm run build)
 umask 077
 export MYSQL_PASSWORD="$(openssl rand -hex 24)"

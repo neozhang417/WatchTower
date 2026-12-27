@@ -21,7 +21,7 @@ func (l Logger) enabled(level string) (bool, bool) {
 	r := rank(level)
 	remote := r >= l.c.remoteRank
 	if !remote && level == "DEBUG" && l.c.remoteRank < 9 {
-		remote = l.c.matches(l.f) || l.f.tail != nil
+		remote = l.c.matches(l.f) || l.f.tail.active()
 	}
 	return remote && l.c.cfg.Endpoint != "off", r >= l.c.localRank
 }

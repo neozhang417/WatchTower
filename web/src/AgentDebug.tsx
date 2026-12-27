@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import Compare from "./Compare";
+import { Download, ReportLine, sceneURL, type Scene } from "./Incidents";
 import { Outcome, OutcomeFilters } from "./Outcome";
 import { fmt, time, type Row } from "./types";
 
@@ -11,7 +13,7 @@ type ListItem = {
   Degraded: boolean;
   BusinessFailed: boolean;
 };
-type Detail = { rows: Row[]; truncated: boolean };
+type Detail = Scene;
 const fields = { User: "用户 ID", Agent: "Agent", Function: "函数" };
 const phases: Record<string, string> = {
   input: "输入",
@@ -27,6 +29,9 @@ const kinds: Record<string, string> = {
   rag: "检索",
   llm: "模型",
   task: "任务",
+  metric: "指标",
+  resource: "资源",
+  heartbeat: "心跳",
   wait: "等待",
 };
 async function api<T>(url: string, opts?: RequestInit): Promise<T> {
@@ -165,7 +170,18 @@ function tree(rows: Row[]) {
       node = { key, row, logs: [], depth: 0, missing: false };
       nodes.set(key, node);
     }
-    if (["log", "rag", "llm", "wait", "task"].includes(row.Kind))
+    if (
+      [
+        "log",
+        "rag",
+        "llm",
+        "wait",
+        "task",
+        "metric",
+        "resource",
+        "heartbeat",
+      ].includes(row.Kind)
+    )
       node.logs.push(row);
     else node.row = row;
   }
@@ -291,7 +307,8 @@ function Inspector({ detail, span }: { detail: Detail; span?: string }) {
   const r = current.row;
   return (
     <>
-      {detail.truncated && (
+      {detail.report && <ReportLine report={detail.report} />}
+      {detail.truncated && !detail.report && (
         <p className="warn">
           数据达到展示上限，调用树可能不完整。请缩小时间范围。
         </p>
@@ -407,6 +424,11 @@ function Inspector({ detail, span }: { detail: Detail; span?: string }) {
                     {String(log.At % 1000).padStart(3, "0")}
                   </small>
                 </div>
+                {log.Kind !== "log" && (
+                  <span>
+                    {log.Name} · {fmt(log.Value)}
+                  </span>
+                )}
                 {log.Message !== phases[log.Extra?.Phase || ""] && (
                   <pre>{log.Message}</pre>
                 )}
@@ -426,7 +448,8 @@ type Props = {
   clock: number;
   trace: string;
   span?: string;
-  choose: (id: string) => void;
+  full: boolean;
+  choose: (id: string, full?: boolean) => void;
   back?: () => void;
 };
 export default function AgentDebug({
@@ -437,8 +460,10 @@ export default function AgentDebug({
   trace,
   span,
   choose,
+  full,
   back,
 }: Props) {
+  const [ids, pair] = useState<[string, string]>();
   const [filters, apply] = useState<Record<string, string>>({});
   const [list, set] = useState<ListItem[]>([]);
   const [data, load] = useState<Detail>();
@@ -453,7 +478,10 @@ export default function AgentDebug({
       trace,
     });
     fail(false);
-    api<Detail | ListItem[]>("/api/traces?" + params, { signal: ctl.signal })
+    api<Detail | ListItem[]>(
+      trace && full ? sceneURL(project, trace) : "/api/traces?" + params,
+      { signal: ctl.signal },
+    )
       .then((x) => {
         if (!ctl.signal.aborted) {
           if (Array.isArray(x)) set(x);
@@ -464,7 +492,7 @@ export default function AgentDebug({
         if (!ctl.signal.aborted) fail(true);
       });
     return () => ctl.abort();
-  }, [project, from, to, clock, trace, filters]);
+  }, [project, from, to, clock, trace, filters, full]);
   return (
     <>
       <Grants project={project} />
@@ -523,13 +551,40 @@ export default function AgentDebug({
             ))}
           {!trace && <OutcomeFilters filters={filters} />}
           <button>查询链路</button>
+          {!ids && (
+            <button type="button" onClick={() => pair([trace, ""])}>
+              对比 Trace
+            </button>
+          )}
+          {trace && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  load(undefined);
+                  choose(trace, !full);
+                }}
+              >
+                {full ? "回到所选时段" : "查看完整现场"}
+              </button>
+              <Download project={project} trace={trace} />
+            </>
+          )}
         </form>
       </section>
       <div className="line meta">
         <b>{trace ? "Trace · " + trace : "最近 50 条链路"}</b>
-        {time(from)} 至 {time(to)}
+        {full && trace ? "全部已保留记录" : time(from) + " 至 " + time(to)}
         {trace && <small>查看链路时暂停自动刷新</small>}
       </div>
+      {ids && (
+        <Compare
+          project={project}
+          ids={ids}
+          submit={pair}
+          close={() => pair(undefined)}
+        />
+      )}
       {error ? (
         <p role="alert">链路查询失败，请检查时间范围或服务。</p>
       ) : trace ? (
@@ -547,6 +602,7 @@ export default function AgentDebug({
                   <th>最近事件</th>
                   <th>Trace ID</th>
                   <th>匹配记录</th>
+                  <th>对比</th>
                 </tr>
               </thead>
               <tbody>
@@ -572,6 +628,24 @@ export default function AgentDebug({
                       ]
                         .filter(Boolean)
                         .join(" · ") || "未发现错误"}
+                    </td>
+                    <td>
+                      <button
+                        className="link"
+                        onClick={() =>
+                          pair(
+                            ids?.[0] && ids[0] !== item.Trace
+                              ? [ids[0], item.Trace]
+                              : [item.Trace, ""],
+                          )
+                        }
+                      >
+                        {!ids?.[0]
+                          ? "设为基准"
+                          : item.Trace === ids[0]
+                            ? "基准 A"
+                            : "与基准对比"}
+                      </button>
                     </td>
                   </tr>
                 ))}

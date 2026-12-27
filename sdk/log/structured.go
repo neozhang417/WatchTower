@@ -92,16 +92,21 @@ func (l Logger) record(level, phase, message string, value any) error {
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
+		l.f.tail.invalid()
 		return ErrPayload
 	}
 	data, err = CleanPayload(data)
 	if err != nil {
+		l.f.tail.invalid()
 		return err
 	}
 	if local {
 		fmt.Fprintln(os.Stderr, "[watchtower]", level, Redact(message), string(data))
 	}
 	if remote {
+		if level == "ERROR" {
+			l.site()
+		}
 		e := Event{Fields: l.f, Kind: "log", Level: level, Message: message}
 		e.Extra.Payload = data
 		e.Extra.Phase = phase

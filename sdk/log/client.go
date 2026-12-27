@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,18 +18,24 @@ import (
 )
 
 type Extra struct {
-	Status     string            `json:",omitempty"`
-	Business   string            `json:",omitempty"`
-	Reason     string            `json:",omitempty"`
-	HTTPStatus int               `json:",omitempty"`
-	Session    string            `json:",omitempty"`
-	Round      int               `json:",omitempty"`
-	Started    int64             `json:",omitempty"`
-	Payload    json.RawMessage   `json:",omitempty"`
-	Phase      string            `json:",omitempty"`
-	Timeout    bool              `json:",omitempty"`
-	Retries    int               `json:",omitempty"`
-	Tags       map[string]string `json:",omitempty"`
+	IncidentOnly bool              `json:",omitempty"`
+	Site         string            `json:",omitempty"`
+	ErrorType    string            `json:",omitempty"`
+	Completion   bool              `json:",omitempty"`
+	Scope        string            `json:",omitempty"`
+	Capture      *Capture          `json:",omitempty"`
+	Status       string            `json:",omitempty"`
+	Business     string            `json:",omitempty"`
+	Reason       string            `json:",omitempty"`
+	HTTPStatus   int               `json:",omitempty"`
+	Session      string            `json:",omitempty"`
+	Round        int               `json:",omitempty"`
+	Started      int64             `json:",omitempty"`
+	Payload      json.RawMessage   `json:",omitempty"`
+	Phase        string            `json:",omitempty"`
+	Timeout      bool              `json:",omitempty"`
+	Retries      int               `json:",omitempty"`
+	Tags         map[string]string `json:",omitempty"`
 }
 type Fields struct {
 	tail                                                             *tailBuffer
@@ -42,6 +50,8 @@ type Event struct {
 	Failed                                       bool
 }
 type Config struct {
+	// IncidentDebug buffers DEBUG inside Start without delaying normal INFO logs.
+	IncidentDebug     bool
 	HeartbeatInterval time.Duration
 	Sampling          *Sampling
 	DynamicDebug      bool
@@ -75,7 +85,19 @@ type Client struct {
 var global atomic.Pointer[Client]
 
 func Init(project, service string) func() {
-	c := New(Config{HeartbeatInterval: envHeartbeat(), Sampling: envSampling(), DynamicDebug: os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off", SpoolDir: os.Getenv("WATCHTOWER_SPOOL_DIR"), LogsOnly: os.Getenv("WATCHTOWER_LOGS_ONLY") == "1", Project: project, Service: service, Endpoint: os.Getenv("WATCHTOWER_URL"), Level: os.Getenv("WATCHTOWER_LEVEL"), LocalLevel: os.Getenv("WATCHTOWER_LOCAL_LEVEL")})
+	c := New(Config{
+		IncidentDebug:     os.Getenv("WATCHTOWER_INCIDENTS") != "off",
+		HeartbeatInterval: envHeartbeat(),
+		Sampling:          envSampling(),
+		DynamicDebug:      os.Getenv("WATCHTOWER_DYNAMIC_DEBUG") != "off",
+		SpoolDir:          os.Getenv("WATCHTOWER_SPOOL_DIR"),
+		LogsOnly:          os.Getenv("WATCHTOWER_LOGS_ONLY") == "1",
+		Project:           project,
+		Service:           service,
+		Endpoint:          os.Getenv("WATCHTOWER_URL"),
+		Level:             os.Getenv("WATCHTOWER_LEVEL"),
+		LocalLevel:        os.Getenv("WATCHTOWER_LOCAL_LEVEL"),
+	})
 	global.Store(c)
 	return func() { global.CompareAndSwap(c, nil); c.Close() }
 }
@@ -121,10 +143,25 @@ func (c *Client) Close() {
 		close(c.stop)
 	}
 	c.mu.Unlock()
-	select {
-	case <-c.done:
-	case <-time.After(2 * time.Second):
-		fmt.Fprintf(os.Stderr, "Watchtower flush timeout, queued=%d\n", int(c.normal.tail.Load()-c.normal.head.Load())+len(c.critical))
+	// No further publishes can increase queuedBytes after stop. A large
+	// backlog can take several seconds to drain even on a healthy receiver.
+	// Keep the two-second stall check and cap the total wait at ten seconds.
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	remaining := c.queuedBytes.Load()
+drain:
+	for window := 1; ; window++ {
+		select {
+		case <-c.done:
+			break drain
+		case <-tick.C:
+			n := c.queuedBytes.Load()
+			if window >= 5 || n >= remaining {
+				fmt.Fprintf(os.Stderr, "Watchtower flush timeout, queuedBytes=%d\n", n)
+				break drain
+			}
+			remaining = n
+		}
 	}
 	if n := c.Dropped(); n > 0 {
 		fmt.Fprintf(os.Stderr, "Watchtower dropped=%d\n", n)
@@ -133,6 +170,33 @@ func (c *Client) Close() {
 func id() string { var b [12]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 
 type key struct{}
+type clientKey struct{}
+
+func clientFor(ctx context.Context) *Client {
+	if c, ok := ctx.Value(clientKey{}).(*Client); ok {
+		return c
+	}
+	return global.Load()
+}
+
+// Bind this client to the call tree, including package-level Record* helpers.
+// A nested, explicitly different client must own its own tail buffer.
+func (c *Client) bind(ctx context.Context) context.Context {
+	if bound, _ := ctx.Value(clientKey{}).(*Client); bound == c {
+		return ctx
+	}
+	if f := Get(ctx); f.tail != nil && clientFor(ctx) != c {
+		f.tail = nil
+		ctx = With(ctx, f)
+	}
+	return context.WithValue(ctx, clientKey{}, c)
+}
+func (c *Client) Start(ctx context.Context, kind, name string) (context.Context, func(error)) {
+	return Start(c.bind(ctx), kind, name)
+}
+func (c *Client) StartOutcome(ctx context.Context, kind, name string) (context.Context, func(Outcome)) {
+	return StartOutcome(c.bind(ctx), kind, name)
+}
 
 func With(ctx context.Context, f Fields) context.Context { return context.WithValue(ctx, key{}, f) }
 func Get(ctx context.Context) Fields                     { f, _ := ctx.Value(key{}).(Fields); return f }
@@ -142,7 +206,7 @@ type Logger struct {
 	f Fields
 }
 
-func FromContext(ctx context.Context) Logger             { return global.Load().FromContext(ctx) }
+func FromContext(ctx context.Context) Logger             { return clientFor(ctx).FromContext(ctx) }
 func (c *Client) FromContext(ctx context.Context) Logger { return Logger{c, Get(ctx)} }
 func rank(s string) int {
 	switch strings.ToUpper(s) {
@@ -157,7 +221,8 @@ func rank(s string) int {
 	}
 	return 0
 }
-func (l Logger) Write(level, format string, args ...any) {
+func (l Logger) Write(level, format string, args ...any) { l.write(level, format, args...) }
+func (l Logger) write(level, format string, args ...any) {
 	if l.c == nil {
 		return
 	}
@@ -177,15 +242,28 @@ func (l Logger) Write(level, format string, args ...any) {
 		fmt.Fprintln(os.Stderr, "[watchtower]", level, Redact(msg))
 	}
 	if remote {
+		if level == "ERROR" {
+			l.site()
+		}
 		l.c.enqueue(Event{Fields: l.f, Kind: "log", Level: level, Message: msg})
+	}
+}
+
+// Record a basename and line for errors, never an absolute developer path.
+func (l *Logger) site() {
+	if l.f.Extra.Site != "" {
+		return
+	}
+	if _, file, line, ok := runtime.Caller(3); ok {
+		l.f.Extra.Site = fmt.Sprintf("%s:%d", filepath.Base(file), line)
 	}
 }
 func (l Logger) Debugf(s string, a ...any) { l.Write("DEBUG", s, a...) }
 func (l Logger) Warnf(s string, a ...any)  { l.Write("WARN", s, a...) }
 func (l Logger) Infof(s string, a ...any)  { l.Write("INFO", s, a...) }
-func (l Logger) Errorf(s string, a ...any) { l.Write("ERROR", s, a...) }
+func (l Logger) Errorf(s string, a ...any) { l.write("ERROR", s, a...) }
 func Metric(ctx context.Context, name string, v float64) {
-	if c := global.Load(); c != nil {
+	if c := clientFor(ctx); c != nil {
 		c.enqueue(Event{Fields: Get(ctx), Kind: "metric", Name: name, Value: v})
 	}
 }
@@ -208,10 +286,16 @@ func StartOutcome(ctx context.Context, kind, name string) (context.Context, func
 	if kind == "function" {
 		f.Function = name
 	}
-	c := global.Load()
-	root := c != nil && c.cfg.Sampling != nil && f.tail == nil
+	c := clientFor(ctx)
+	root := c != nil && f.tail == nil && c.cfg.Endpoint != "off" && c.remoteRank < 9 && (c.cfg.Sampling != nil || c.cfg.IncidentDebug)
 	if root {
-		f.tail = newTail(f.Trace, c.cfg.Sampling.Percent)
+		percent := 0
+		if c.cfg.Sampling != nil {
+			percent = c.cfg.Sampling.Percent
+		}
+		f.tail = newTail(f.Trace, percent)
+		f.tail.root = f.Span
+		f.tail.debugOnly = c.cfg.Sampling == nil
 	}
 	ctx = With(ctx, f)
 	start := time.Now()
@@ -231,6 +315,7 @@ func StartOutcome(ctx context.Context, kind, name string) (context.Context, func
 		}
 		c.enqueue(e)
 		e.Kind = "log"
+		e.Extra.Completion = !c.cfg.LogsOnly
 		e.Level = "INFO"
 		if e.noteworthy() {
 			e.Level = "WARN"
@@ -258,7 +343,7 @@ func (e Code) Error() string { return string(e) }
 var pool = sync.Pool{New: func() any { return new(Event) }}
 
 func size(e *Event) int64 {
-	n := len(e.Extra.Status) + len(e.Extra.Business) + len(e.Extra.Reason) + len(e.Extra.Session) + len(e.Extra.Payload) + len(e.Extra.Phase)
+	n := len(e.Extra.Site) + len(e.Extra.ErrorType) + len(e.Extra.Scope) + len(e.Extra.Status) + len(e.Extra.Business) + len(e.Extra.Reason) + len(e.Extra.Session) + len(e.Extra.Payload) + len(e.Extra.Phase)
 	for k, v := range e.Extra.Tags {
 		n += len(k) + len(v) + 8
 	}
@@ -273,6 +358,7 @@ func (c *Client) enqueue(e Event) {
 	if len(e.Extra.Payload) > 0 {
 		data, err := CleanPayload(e.Extra.Payload)
 		if err != nil {
+			e.tail.invalid()
 			c.dropped.Add(1)
 			return
 		}
@@ -295,6 +381,7 @@ func (c *Client) enqueueClean(e Event) {
 	}
 	e.Redact()
 	if !e.ValidFields() {
+		e.tail.invalid()
 		c.dropped.Add(1)
 		return
 	}
@@ -306,7 +393,7 @@ func (c *Client) enqueueClean(e Event) {
 		}
 		e.Message = e.Message[:cut] + "…"
 	}
-	if c.capture(e) {
+	if c.capture(&e) {
 		return
 	}
 	e.tail = nil
@@ -331,7 +418,9 @@ func (c *Client) publish(e Event) {
 					return
 				default:
 				}
-			} else if c.normal.push(item) {
+			}
+			// Preserve error bursts when the priority queue is full but normal slots remain.
+			if c.normal.push(item) {
 				return
 			}
 			c.release(item)

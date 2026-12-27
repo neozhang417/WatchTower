@@ -45,7 +45,7 @@ func isolatedStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, table := range []string{"events", "batches", "rules", "alarm_rules", "alarm_history"} {
+	for _, table := range []string{"incident_refs", "events", "batches", "rules", "alarm_rules", "alarm_history"} {
 		if _, err := db.Exec("TRUNCATE TABLE watchtower_test." + table); err != nil {
 			t.Fatal(err)
 		}

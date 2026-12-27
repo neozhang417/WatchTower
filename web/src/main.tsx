@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fmt, time, minute, rate } from "./types";
 import type { Rule, Stats, Result, Row } from "./types";
+import Incidents from "./Incidents";
 import LogSummary, { methods } from "./LogSummary";
 import AgentDebug, { Payload } from "./AgentDebug";
 import { LogTools, ContextRows, highlight } from "./LogTools";
@@ -80,6 +81,7 @@ function App() {
     resource = tab === "resource",
     metric = tab === "metric",
     call = !log && !metric && !resource;
+  const [incidentFocus, setIncidentFocus] = useState("");
   const [range, setRange] = useState("30"),
     [clock, tick] = useState(when);
   const [start, setStart] = useState(minute(when() - 1800000)),
@@ -254,6 +256,7 @@ function App() {
       !project ||
       !ok ||
       kind === "task" ||
+      kind === "incidents" ||
       ["debug", "analysis", "runtime", "alerts"].includes(tab)
     )
       return;
@@ -457,6 +460,48 @@ function App() {
       <main>
         {tab === "alerts" ? (
           <Alerts key={project} state={alarms} project={project} />
+        ) : kind === "incidents" ? (
+          !ok ? (
+            <p role="alert">请选择有效时间</p>
+          ) : (
+            <Incidents
+              key={project + JSON.stringify(f)}
+              project={project}
+              clock={clock}
+              from={from}
+              to={to}
+              service={f.service || ""}
+              page={Number(f.offset || 0)}
+              focus={incidentFocus}
+              pick={setIncidentFocus}
+              go={(service, offset) => {
+                setIncidentFocus("");
+                setView({
+                  ...view,
+                  filters: { service, offset: String(offset) },
+                });
+              }}
+              open={(e) =>
+                change(
+                  {
+                    ...initial("debug"),
+                    filters: { trace: e.Trace, span: e.Span, scene: "1" },
+                  },
+                  true,
+                )
+              }
+              back={
+                back.length
+                  ? goBack
+                  : () =>
+                      change({
+                        ...initial("log"),
+                        window: view.window,
+                        filters: f.service ? { service: f.service } : {},
+                      })
+              }
+            />
+          )
         ) : tab === "analysis" || tab === "runtime" || kind === "task" ? (
           !ok ? (
             <p role="alert">请选择有效时间</p>
@@ -509,8 +554,16 @@ function App() {
                 clock={clock}
                 trace={f.trace || ""}
                 span={f.span}
-                choose={(trace) => {
-                  setView({ ...view, filters: { trace } });
+                full={f.scene === "1"}
+                choose={(trace, full) => {
+                  setView({
+                    ...view,
+                    filters: {
+                      trace,
+                      scene: full ? "1" : "",
+                      span: trace === f.trace ? f.span || "" : "",
+                    },
+                  });
                   tick(when());
                 }}
                 back={back.length ? goBack : undefined}
@@ -532,6 +585,23 @@ function App() {
                     <option value="agent">Agent 调用</option>
                     <option value="function">函数调用</option>
                   </select>
+                )}
+                {log && (
+                  <button
+                    onClick={() => {
+                      setIncidentFocus("");
+                      change(
+                        {
+                          ...view,
+                          kind: "incidents",
+                          filters: f.service ? { service: f.service } : {},
+                        },
+                        true,
+                      );
+                    }}
+                  >
+                    错误聚类
+                  </button>
                 )}
                 {log && project === "InterviewAgent" && (
                   <select

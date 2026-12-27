@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,6 +61,9 @@ func persist(events []wt.Event, token string, checkpoint func(*sql.Tx) error, ex
 		if _, err = tx.Exec("INSERT INTO events VALUES "+vals, args...); err != nil {
 			return err
 		}
+	}
+	if err := markIncidents(tx, events); err != nil {
+		return err
 	}
 	if checkpoint != nil {
 		if err = checkpoint(tx); err != nil {
@@ -218,6 +222,8 @@ func routes() http.Handler {
 	for _, method := range []string{"GET", "POST", "PATCH", "DELETE"} {
 		m.HandleFunc(method+" /api/alerts", alerts)
 	}
+	m.HandleFunc("GET /api/scene", scene)
+	m.HandleFunc("GET /api/incidents", incidents)
 	m.HandleFunc("GET /api/diagnostics", diagnostics)
 	m.HandleFunc("GET /api/analysis", analysis)
 	m.HandleFunc("GET /api/traces", traces)
@@ -258,6 +264,15 @@ func routes() http.Handler {
 	})
 }
 func main() {
+	for k, v := range map[string]*int{"WT_INCIDENT_DAYS": &sampleDays, "WT_INCIDENT_SAMPLES": &sampleCount} {
+		if raw := os.Getenv(k); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 || n > 365 || k == "WT_INCIDENT_SAMPLES" && n > 20 {
+				log.Fatal("invalid " + k)
+			}
+			*v = n
+		}
+	}
 	if raw := os.Getenv("WT_EXTRA_PROJECTS"); raw != "" {
 		var extra map[string][]string
 		if json.Unmarshal([]byte(raw), &extra) != nil {
@@ -281,7 +296,9 @@ func main() {
 	}
 	go func() {
 		for {
-			db.Exec("DELETE FROM events WHERE at<?", time.Now().AddDate(0, 0, -30).UnixMilli())
+			if err := expireEvents(time.Now().UnixMilli()); err != nil {
+				log.Print("event retention: ", err)
+			}
 			invalidateSummaries()
 			db.Exec("DELETE FROM alarm_history WHERE at<?", time.Now().AddDate(0, 0, -30).UnixMilli())
 			db.Exec("DELETE FROM batches WHERE ts<?", time.Now().Add(-24*time.Hour).UnixMilli())

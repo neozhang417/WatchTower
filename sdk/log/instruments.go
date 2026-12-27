@@ -93,10 +93,15 @@ func RecordLLM(ctx context.Context, u Usage) error {
 	return recordAnalysis(ctx, "llm", u.Model, u.Millis, u)
 }
 func recordAnalysis(ctx context.Context, kind, name string, ms float64, v any) error {
-	return publishAnalysis(Event{Fields: Get(ctx), Kind: kind, Name: name, Value: ms}, v)
+	return publishAnalysis(ctx, Event{Fields: Get(ctx), Kind: kind, Name: name, Value: ms}, v)
 }
-func publishAnalysis(e Event, v any) error {
-	c := global.Load()
+func publishAnalysis(ctx context.Context, e Event, v any) (result error) {
+	c := clientFor(ctx)
+	defer func() {
+		if result != nil {
+			e.tail.invalid()
+		}
+	}()
 	if c == nil {
 		return errors.New("watchtower: SDK not initialized")
 	}

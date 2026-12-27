@@ -543,9 +543,158 @@ const assert = require("node:assert/strict");
     assert.equal(await btn("zt-job").count(), 0);
     await btn("← 业务指标").click();
     await btn("任务执行").waitFor();
+    await label("项目").selectOption("InterviewAgent");
+    const pairTime = Date.now() - 4000;
+    for (const after of [false, true]) {
+      const Trace = after ? "probe-after" : "probe-before";
+      const Span = after ? "b" : "a";
+      const events = [
+        {
+          Kind: "agent",
+          Name: "Plan",
+          Value: after ? 200 : 400,
+          Extra: {
+            Status: after ? "SUCCESS" : "DEGRADED",
+            Retries: after ? 0 : 2,
+          },
+        },
+        {
+          Kind: "function",
+          Span: Span + "1",
+          Parent: Span,
+          Name: "rank",
+          Value: after ? 50 : 100,
+          Extra: { Started: pairTime - 170 },
+        },
+        {
+          Kind: "function",
+          Span: Span + "2",
+          Parent: Span,
+          Name: "rank",
+          Value: 20,
+          Extra: { Started: pairTime - 50 },
+        },
+        {
+          Kind: "function",
+          Span: Span + "3",
+          Parent: Span,
+          Name: after ? "new-step" : "obsolete",
+          Value: 4,
+        },
+        {
+          Message: "input",
+          Level: "DEBUG",
+          Extra: {
+            Phase: "input",
+            Payload: {
+              options: { topK: after ? 9 : 4 },
+              phone: "private-number",
+              password: "secret-fixture",
+            },
+          },
+        },
+        {
+          Message: "output",
+          Level: "DEBUG",
+          Extra: { Phase: "output", Payload: { ok: after } },
+        },
+        {
+          Kind: "rag",
+          Name: "hybrid",
+          Extra: {
+            Payload: {
+              Candidates: [
+                {
+                  ID: "moving",
+                  Vector: after ? 1 : 4,
+                  Fused: after ? 1 : 3,
+                  Selected: after,
+                  Score: 0.8,
+                },
+                {
+                  ID: after ? "added-doc" : "removed-doc",
+                  BM25: 1,
+                  Score: 0.5,
+                },
+              ],
+            },
+          },
+        },
+        {
+          Kind: "llm",
+          Name: "test",
+          Extra: {
+            Payload: { Model: "test", Input: after ? 100 : 200, Output: 50 },
+          },
+        },
+        {
+          Level: "ERROR",
+          Code: "E_TEST",
+          Message: "load task " + (after ? 33 : 44) + " timeout",
+          Extra: { Site: "probe.go:12" },
+        },
+      ];
+      await send(
+        events.map((e) => ({ Trace, Span, User: Trace + "-user", ...e })),
+        pairTime + (after ? 100 : 0),
+      );
+    }
+    await btn("日志管理").click();
+    await btn("错误聚类").click();
+    const group = p.locator(".incident-list tr").filter({ hasText: "E_TEST" });
+    await group.getByRole("button").click();
+    assert.equal(await group.locator("td").nth(3).innerText(), "2");
+    assert.equal(await group.locator("td").nth(4).innerText(), "2");
+    await btn("查看现场").click();
+    await p.getByText("完整性未知", { exact: true }).waitFor();
+    const pending = p.waitForEvent("download");
+    await p.getByRole("link", { name: "导出脱敏现场" }).first().click();
+    const file = await pending;
+    const exported = require("node:fs").readFileSync(await file.path(), "utf8");
+    assert.equal(JSON.parse(exported).rows.length, 9);
+    assert.doesNotMatch(
+      exported,
+      /secret-fixture|private-number|probe-after-user/,
+    );
+    await btn("链路列表").click();
+    const chooseTrace = async (id, action) =>
+      p
+        .locator("tbody tr")
+        .filter({ hasText: id })
+        .getByRole("button", { name: action, exact: true })
+        .click();
+    await chooseTrace("probe-before", "设为基准");
+    await chooseTrace("probe-after", "与基准对比");
+    const compared = p.locator(".comparison");
+    await compared.getByText("/options/topK", { exact: true }).waitFor();
+    const comparedRow = (name) =>
+      compared.locator("tbody tr").filter({ hasText: name }).first();
+    assert.match(await comparedRow("总 Token").innerText(), /250.*150.*-100/s);
+    assert.match(await comparedRow("rank #2").innerText(), /20.*20/s);
+    assert.match(await comparedRow("new-step").innerText(), /新增/);
+    assert.match(await comparedRow("obsolete").innerText(), /移除/);
+    assert.match(
+      await comparedRow("moving").innerText(),
+      /变化.*未采用.*采用/s,
+    );
+    assert.match(await comparedRow("added-doc").innerText(), /新增/);
+    assert.match(await comparedRow("removed-doc").innerText(), /移除/);
+    assert.match(await comparedRow("重试次数").innerText(), /2.*0.*-2/s);
+    await btn("交换 A / B").click();
+    await compared
+      .locator("tr")
+      .filter({ hasText: "new-step" })
+      .filter({ hasText: "移除" })
+      .waitFor();
+    await btn("关闭对比").click();
+    await btn("对比 Trace").click();
+    await label("基准 Trace ID").fill("probe-before");
+    await label("对比 Trace ID").fill("unknown-probe");
+    await btn("开始对比").click();
+    await p.getByText(/B 链路查询失败/).waitFor();
     assert.deepEqual(errors, []);
     console.log(
-      "Browser OK: diagnostics, outcomes, RAG decisions, waiting time, task lifecycle, heartbeat, nine tabs, alerts, AI analysis, runtime, advanced filters, waterfall, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
+      "Browser OK: incident clusters, full export, trace comparison, diagnostics, outcomes, RAG decisions, waiting time, task lifecycle, heartbeat, nine tabs, alerts, AI analysis, runtime, advanced filters, waterfall, dynamic debug, trace tree, nested JSON, projects, drilldown, bulk rules, empty → live, late insert, pagination, method, level, text, trace, saved view, code, time",
     );
   } finally {
     await browser.close();

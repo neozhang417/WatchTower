@@ -105,7 +105,7 @@ func traces(w http.ResponseWriter, r *http.Request) {
 	p, trace := q.Get("project"), q.Get("trace")
 	lo, e1 := strconv.ParseInt(q.Get("from"), 10, 64)
 	hi, e2 := strconv.ParseInt(q.Get("to"), 10, 64)
-	if projects[p] == nil || e1 != nil || e2 != nil || lo < 0 || hi <= lo || hi-lo > 366*86400000 || len(trace) > 255 || trace == "[敏感内容已隐藏]" {
+	if projects[p] == nil || e1 != nil || e2 != nil || lo < 0 || hi <= lo || hi-lo > 366*86400000 || len(trace) > 255 || trace != "" && !usableTrace(trace) {
 		http.Error(w, "invalid trace query", 400)
 		return
 	}
@@ -165,7 +165,7 @@ func traces(w http.ResponseWriter, r *http.Request) {
 		reply(w, list)
 		return
 	}
-	rows, err := db.QueryContext(r.Context(), "SELECT * FROM events WHERE "+where+" AND trace=? ORDER BY at,id LIMIT 1001", append(args, trace)...)
+	rows, err := db.QueryContext(r.Context(), "SELECT * FROM events WHERE "+where+" AND trace=? AND CAST(trace AS BINARY)=CAST(? AS BINARY) ORDER BY at,id LIMIT 1001", append(args, trace, trace)...)
 	if err != nil {
 		http.Error(w, "trace failed", 500)
 		return

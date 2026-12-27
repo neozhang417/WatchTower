@@ -21,7 +21,7 @@ func RecordTask(ctx context.Context, id, stage string, point TaskPoint, elapsed 
 	e := Event{Fields: Get(ctx), Kind: "task", Name: stage, Value: float64(elapsed) / 1e6}
 	e.Task = id
 	e.complete(result)
-	return publishAnalysis(e, point)
+	return publishAnalysis(ctx, e, point)
 }
 func (e Event) validTask() bool {
 	var p TaskPoint

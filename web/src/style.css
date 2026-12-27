@@ -496,3 +496,50 @@ pre.payload {
   display: block;
   margin-top: 8px;
 }
+.incident-list {
+  max-height: 43vh;
+}
+.incident-list tbody tr {
+  cursor: pointer;
+}
+.incident-trend {
+  display: flex;
+  height: 26px;
+  width: 96px;
+  gap: 2px;
+  align-items: flex-end;
+  border-bottom: 1px solid #cad5e0;
+}
+.incident-trend i {
+  flex: 1;
+  background: #b9523e;
+}
+.wrap-cell {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 125px;
+  max-width: 360px;
+}
+.scene-link {
+  color: #13568b;
+  text-decoration: none;
+  font-size: 13px;
+}
+.scene-link:hover {
+  text-decoration: underline;
+}
+.comparison {
+  overflow-wrap: anywhere;
+}
+.comparison details {
+  background: white;
+  margin: 8px 0;
+  padding: 8px 14px;
+}
+.comparison summary {
+  color: #13568b;
+  cursor: pointer;
+}
+.comparison .scroll {
+  max-height: 42vh;
+}
