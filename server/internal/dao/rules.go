@@ -7,25 +7,24 @@ import (
 
 	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/entity"
-	"watchtower.local/server/internal/model"
 )
 
-func (st *Store) Rules(project string) []model.Rule {
+func (st *Store) Rules(project string) []entity.Rule {
 	var rows []entity.Rule
 	if err := st.db.Where("project = ?", project).Find(&rows).Error; err != nil {
-		return []model.Rule{}
+		return []entity.Rule{}
 	}
-	list := make([]model.Rule, 0, len(rows))
+	list := make([]entity.Rule, 0, len(rows))
 	for _, x := range rows {
 		if st.cfg.Valid(x.Project, x.Service) {
-			list = append(list, model.Rule(x))
+			list = append(list, x)
 		}
 	}
 	return list
 }
 func (st *Store) ChangeRules(ctx context.Context, x dto.RuleChange, remove bool) error {
 	if len(x.Codes) == 0 {
-		return model.Invalid("empty codes")
+		return dto.Invalid("empty codes")
 	}
 	db := st.db.WithContext(ctx)
 	var err error
@@ -39,7 +38,7 @@ func (st *Store) ChangeRules(ctx context.Context, x dto.RuleChange, remove bool)
 		err = db.Clauses(clause.Insert{Modifier: "IGNORE"}).Create(&rows).Error
 	}
 	if err != nil {
-		return model.Busy("busy")
+		return dto.Busy("busy")
 	}
 	return nil
 }

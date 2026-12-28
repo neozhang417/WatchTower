@@ -34,7 +34,7 @@ func (s *latencies) p99() float64 {
 	return data[(len(data)*99-1)/100]
 }
 func (a *Service) RuntimeSample(previous *[2]uint64, dt float64) map[string]float64 {
-	m := a.repo.Runtime()
+	m := a.store.Runtime()
 	now := [2]uint64{a.received.Load(), a.inserted.Load()}
 	if dt >= 1 {
 		m["Received /s"] = float64(now[0]-previous[0]) / dt

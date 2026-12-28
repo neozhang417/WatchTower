@@ -10,8 +10,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/service"
 )
 
@@ -19,16 +20,16 @@ func TestGrouping(t *testing.T) {
 	a := event(1, "lookup user_id=alice-303 traceId=492abe timeout after 1.03s")
 	b := a
 	b.Message = "lookup user_id=bob-9 traceId=789afe timeout after 2.15s"
-	if model.Describe(a) != model.Describe(b) {
-		t.Fatal(model.Describe(a), model.Describe(b))
+	if dto.Describe(a) != dto.Describe(b) {
+		t.Fatal(dto.Describe(a), dto.Describe(b))
 	}
 	b.Code = "503"
-	if model.Describe(a) == model.Describe(b) {
+	if dto.Describe(a) == dto.Describe(b) {
 		t.Fatal("mixed error codes")
 	}
 	b = a
 	b.Extra.Site = "other.go:9"
-	if model.Describe(a) == model.Describe(b) {
+	if dto.Describe(a) == dto.Describe(b) {
 		t.Fatal("mixed call sites")
 	}
 }
@@ -227,7 +228,7 @@ func TestSamplePriority(t *testing.T) {
 	}
 }
 func TestScenePrivacy(t *testing.T) {
-	if model.UsableTrace(" ") || model.UsableTrace("same ") {
+	if dto.UsableTrace(" ") || dto.UsableTrace("same ") {
 		t.Error("ambiguous ID accepted")
 	}
 	e := Row{Event: event(1000, "question=private")}

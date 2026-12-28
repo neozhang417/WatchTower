@@ -1,24 +1,18 @@
-package model
+package service
 
 import (
-	"database/sql"
 	"math"
 	"sort"
 	"strings"
+
 	wt "watchtower.local/sdk/log"
+	"watchtower.local/server/internal/dto"
 )
 
 var allowed = map[string]bool{"heartbeat": true, "task": true, "wait": true, "rag": true, "llm": true, "in": true, "agent": true, "function": true, "out": true, "metric": true, "resource": true, "log": true}
 
-type Rule struct{ Project, Service, Name, Code string }
+func allowedKind(k string) bool { return allowed[k] }
 
-func Allowed(k string) bool { return allowed[k] }
-
-type Row struct {
-	wt.Event
-	ID      int64
-	Ignored bool
-}
 type Stats struct {
 	Label                                               string
 	Inactive, BusinessSuccess, BusinessFailed, Degraded int
@@ -28,7 +22,7 @@ type Stats struct {
 	values                                              []float64
 }
 
-func (s *Stats) Add(e Row) {
+func (s *Stats) Add(e dto.Row) {
 	s.Count++
 	if e.Extra.Business == wt.Success {
 		s.BusinessSuccess++
@@ -74,7 +68,7 @@ func (s *Stats) Finish() {
 	s.Avg /= float64(n)
 	s.values = nil
 }
-func Field(e Row, k string) string {
+func groupField(e dto.Row, k string) string {
 	if strings.HasPrefix(k, "tag.") {
 		return e.Extra.Tags[k[4:]]
 	}
@@ -118,19 +112,4 @@ func Field(e Row, k string) string {
 		return e.Parent
 	}
 	return ""
-}
-
-type Alarm struct {
-	ID                                int64
-	Project, Service, Signal, Keyword string
-	Threshold                         float64
-	Minutes                           int
-	Active                            bool
-	Muted, Changed, Created           int64
-	Last                              sql.NullFloat64
-}
-type Transition struct {
-	ID, Rule, At                    int64
-	Service, Signal, Keyword, State string
-	Value                           float64
 }

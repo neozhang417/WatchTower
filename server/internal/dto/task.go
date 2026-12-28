@@ -1,4 +1,4 @@
-package model
+package dto
 
 import (
 	wt "watchtower.local/sdk/log"

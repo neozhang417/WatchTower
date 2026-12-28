@@ -6,9 +6,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+
 	"watchtower.local/server/internal/config"
 	"watchtower.local/server/internal/dao"
-	"watchtower.local/server/internal/infrastructure"
+	"watchtower.local/server/internal/database"
 	"watchtower.local/server/internal/router"
 	"watchtower.local/server/internal/service"
 	"watchtower.local/server/internal/worker"
@@ -19,12 +20,12 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	db, err := infrastructure.Open(c)
+	db, err := database.Open(c)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	orm, err := infrastructure.ORM(db)
+	orm, err := database.ORM(db)
 	if err != nil {
 		return err
 	}

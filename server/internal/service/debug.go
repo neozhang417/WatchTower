@@ -5,9 +5,9 @@ import (
 	"encoding/hex"
 	"sync"
 	"time"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/dto"
-	"watchtower.local/server/internal/model"
 )
 
 // Temporary grants are scoped to one running instance.
@@ -39,12 +39,12 @@ func (a *Service) Debug(p, svc, original, idToRemove string, request dto.DebugGr
 	if create {
 		if len(a.grants.rules) >= a.cfg.DebugRules {
 			a.grants.mu.Unlock()
-			return nil, model.Limit("too many active rules")
+			return nil, dto.Limit("too many active rules")
 		}
 		var id [12]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			a.grants.mu.Unlock()
-			return nil, model.Busy("unavailable")
+			return nil, dto.Busy("unavailable")
 		}
 		a.grants.rules = append(a.grants.rules, wt.DebugRule{ID: hex.EncodeToString(id[:]), Project: p, Service: svc, User: request.User, Agent: request.Agent, Function: request.Function, Expires: now.Add(time.Duration(request.Minutes) * time.Minute).UnixMilli()})
 	}

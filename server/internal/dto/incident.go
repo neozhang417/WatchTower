@@ -1,4 +1,4 @@
-package model
+package dto
 
 import (
 	"crypto/sha256"
@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
 	wt "watchtower.local/sdk/log"
 )
 

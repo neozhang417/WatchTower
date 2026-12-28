@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/migrations"
+	"watchtower.local/server/internal/database"
 )
 
 func apiCall(t *testing.T, method, path, body string, want int) string {
@@ -41,7 +42,7 @@ func TestCanonicalSource(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := migrations.MigrateZTimer(orm); err != nil {
+		if err := database.MigrateZTimer(orm); err != nil {
 			t.Fatal(err)
 		}
 	}

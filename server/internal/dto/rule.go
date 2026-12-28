@@ -1,10 +1,10 @@
 package dto
 
 import (
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/entity"
 )
 
 type RuleChange struct {
-	model.Rule
+	entity.Rule
 	Codes []string
 }

@@ -6,8 +6,9 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 )
 
 type scopeData struct {
@@ -25,7 +26,7 @@ type Coverage struct {
 	spans, parents, attached map[string]bool
 }
 
-func (c *Coverage) Observe(e model.Row) {
+func (c *Coverage) Observe(e dto.Row) {
 	c.Events++
 	if c.scopes == nil {
 		c.scopes = map[string]*scopeData{}
@@ -130,7 +131,7 @@ func scrubValue(x any) any {
 	}
 	return x
 }
-func ScrubRow(e *model.Row) {
+func ScrubRow(e *dto.Row) {
 	e.Redact()
 	if e.User != "" {
 		e.User = hidden
@@ -161,17 +162,17 @@ func ScrubRow(e *model.Row) {
 }
 
 func (a *Service) Scene(ctx context.Context, p, id string, export bool, out io.Writer) (any, error) {
-	if a.cfg.Projects[p] == nil || !model.UsableTrace(id) || len(id) > 255 || wt.Redact(id) != id {
-		return nil, model.Invalid("invalid trace")
+	if a.cfg.Projects[p] == nil || !dto.UsableTrace(id) || len(id) > 255 || wt.Redact(id) != id {
+		return nil, dto.Invalid("invalid trace")
 	}
-	rows, err := a.repo.Scene(ctx, p, id)
+	rows, err := a.store.Scene(ctx, p, id)
 	if err != nil {
-		return nil, model.Failure("scene query failed")
+		return nil, dto.Failure("scene query failed")
 	}
 	defer rows.Close()
 
 	state := Coverage{}
-	list := []model.Row{}
+	list := []dto.Row{}
 	budget := a.cfg.TraceMiB << 20
 	enc := json.NewEncoder(out)
 	for rows.Next() {
@@ -205,10 +206,10 @@ func (a *Service) Scene(ctx context.Context, p, id string, export bool, out io.W
 		state.Truncated = true
 	}
 	if state.Events == 0 && state.Truncated {
-		return nil, model.Failure("scene read failed")
+		return nil, dto.Failure("scene read failed")
 	}
 	if state.Events == 0 && !state.Truncated {
-		return nil, model.Missing("trace not found")
+		return nil, dto.Missing("trace not found")
 	}
 	if export {
 		io.WriteString(out, `],"report":`)

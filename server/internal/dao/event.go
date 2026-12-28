@@ -7,8 +7,8 @@ import (
 	"gorm.io/gorm"
 
 	wt "watchtower.local/sdk/log"
+	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/entity"
-	"watchtower.local/server/internal/model"
 )
 
 func eventRecord(e wt.Event) (entity.Event, error) {
@@ -26,12 +26,12 @@ func eventRecord(e wt.Event) (entity.Event, error) {
 	}, nil
 }
 
-func scanEvent(db *gorm.DB, rows *sql.Rows) (model.Row, error) {
+func scanEvent(db *gorm.DB, rows *sql.Rows) (dto.Row, error) {
 	var e entity.Event
 	if err := db.ScanRows(rows, &e); err != nil {
-		return model.Row{}, err
+		return dto.Row{}, err
 	}
-	row := model.Row{ID: e.ID, Event: wt.Event{
+	row := dto.Row{ID: e.ID, Event: wt.Event{
 		Project: e.Project, Service: e.Service, Kind: e.Kind, At: e.At,
 		Name: e.Name, Level: e.Level, Message: e.Message, Value: e.Value, Failed: e.Failed,
 		Fields: wt.Fields{
@@ -41,7 +41,7 @@ func scanEvent(db *gorm.DB, rows *sql.Rows) (model.Row, error) {
 	}}
 	if e.Extra != "" {
 		if err := json.Unmarshal([]byte(e.Extra), &row.Extra); err != nil {
-			return model.Row{}, err
+			return dto.Row{}, err
 		}
 	}
 	return row, nil

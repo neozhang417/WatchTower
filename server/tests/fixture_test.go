@@ -2,13 +2,14 @@ package tests
 
 import (
 	"database/sql"
-	"gorm.io/gorm"
 	"net/http"
 	"time"
+
+	"gorm.io/gorm"
+
 	"watchtower.local/server/internal/config"
 	"watchtower.local/server/internal/dao"
 	"watchtower.local/server/internal/dto"
-	"watchtower.local/server/internal/model"
 	"watchtower.local/server/internal/router"
 	"watchtower.local/server/internal/service"
 )
@@ -28,8 +29,8 @@ func routes() http.Handler { return router.New(cfg, svc) }
 
 const dayMs = int64(24 * time.Hour / time.Millisecond)
 
-type Stats = model.Stats
-type Row = model.Row
+type Stats = service.Stats
+type Row = dto.Row
 type incident = service.Incident
 type sceneReport = service.SceneReport
 type logSummary = dto.LogSummary

@@ -10,10 +10,11 @@ import (
 	"testing"
 
 	"gorm.io/gorm"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/dao"
 	"watchtower.local/server/internal/dto"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/entity"
 )
 
 func TestBoundValues(t *testing.T) {
@@ -33,7 +34,7 @@ func TestBoundValues(t *testing.T) {
 	for _, part := range []string{"order=unknown", "tag.invalid.name=a", "expr=unknown_column%3Dx", "ceiling=not-a-number"} {
 		apiCall(t, "GET", "query?project=InterviewAgent&kind=log&from=1&to=2000&"+part, "", 400)
 	}
-	rule := dto.RuleChange{Rule: model.Rule{Project: one.Project, Service: one.Service, Name: value}, Codes: []string{value, "ok", value}}
+	rule := dto.RuleChange{Rule: entity.Rule{Project: one.Project, Service: one.Service, Name: value}, Codes: []string{value, "ok", value}}
 	for _, remove := range []bool{false, true} {
 		if err := repo.ChangeRules(context.Background(), rule, remove); err != nil {
 			t.Fatal(err)
@@ -52,10 +53,10 @@ func TestGORMAlarmValues(t *testing.T) {
 	isolatedStore(t)
 	const project = "InterviewAgent"
 	const word = "O'Brien 中文 ? @name"
-	if err := repo.CreateAlarm(project, model.Alarm{Signal: "keyword", Service: "rag", Keyword: word, Minutes: 1}, 0); err != nil {
+	if err := repo.CreateAlarm(project, dto.Alarm{Signal: "keyword", Service: "rag", Keyword: word, Minutes: 1}, 0); err != nil {
 		t.Fatal(err)
 	}
-	get := func() model.Alarm {
+	get := func() dto.Alarm {
 		rows, err := repo.AlarmList(project)
 		if err != nil || len(rows) != 1 || rows[0].Keyword != word {
 			t.Fatal(rows, err)

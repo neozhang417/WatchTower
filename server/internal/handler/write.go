@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/dto"
-	"watchtower.local/server/internal/model"
 	"watchtower.local/server/internal/service"
 )
 
@@ -37,7 +37,7 @@ func (h *API) Rule(w http.ResponseWriter, r *http.Request) {
 	respond(w, v, err)
 }
 func (h *API) Alerts(w http.ResponseWriter, r *http.Request) {
-	var x model.Alarm
+	var x dto.Alarm
 	if r.Method != "GET" && json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&x) != nil {
 		http.Error(w, "invalid", 400)
 		return

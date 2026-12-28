@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/config"
 	"watchtower.local/server/internal/dto"

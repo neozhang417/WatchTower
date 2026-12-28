@@ -16,11 +16,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"watchtower.local/server/internal/config"
-	"watchtower.local/server/internal/infrastructure"
 
 	"github.com/go-sql-driver/mysql"
+
 	wt "watchtower.local/sdk/log"
+	"watchtower.local/server/internal/config"
+	"watchtower.local/server/internal/database"
 )
 
 // Only the disposable container from scripts/test-standalone.sh has these
@@ -42,12 +43,12 @@ func isolatedStore(t *testing.T) {
 	cfg.Net = "tcp"
 	cfg.Addr = addr
 	cfg.Timeout = 3 * time.Second
-	db, err = infrastructure.Connect(cfg, 16)
+	db, err = database.Connect(cfg, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	orm, err = infrastructure.ORM(db)
+	orm, err = database.ORM(db)
 	if err != nil {
 		t.Fatal(err)
 	}

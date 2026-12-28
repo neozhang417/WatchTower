@@ -1,11 +1,11 @@
-package infrastructure
+package database
 
 import (
 	"database/sql"
+
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-	"watchtower.local/server/internal/migrations"
 )
 
 // Bind GORM to the configured pool. Do not log statements containing event data.
@@ -16,7 +16,7 @@ func ORM(pool *sql.DB) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := migrations.Apply(db); err != nil {
+	if err := Apply(db); err != nil {
 		return nil, err
 	}
 	return db, nil

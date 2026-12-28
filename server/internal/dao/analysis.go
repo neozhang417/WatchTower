@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 )
 
 func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
@@ -13,31 +13,30 @@ func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
 	lo, e1 := strconv.ParseInt(q.Get("from"), 10, 64)
 	hi, e2 := strconv.ParseInt(q.Get("to"), 10, 64)
 	if st.cfg.Projects[p] == nil || e1 != nil || e2 != nil || lo < 0 || hi <= lo || hi-lo > 366*86400000 {
-		return nil, model.Invalid("invalid scope")
+		return nil, dto.Invalid("invalid scope")
 	}
 	if k == "task" {
 		return st.tasks(ctx, q, p, lo, hi)
 	}
-	where := "project=? AND at>=? AND at<?"
-	args := []any{p, lo, hi}
+	query := st.events(ctx).Where("project=? AND at>=? AND at<?", p, lo, hi)
 	if p == "ZTimer" {
-		where += " AND service='ztimer'"
+		query = query.Where("service='ztimer'")
 	}
 	for _, col := range []string{"user", "agent", "name", "service", "trace"} {
 		if v := q.Get(col); v != "" {
-			where += " AND " + col + "=?"
-			args = append(args, v)
+			query = query.Where(col+"=?", v)
 		}
 	}
 	session := "JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Session'))"
 	if v := q.Get("session"); v != "" {
-		where += " AND " + session + "=?"
-		args = append(args, v)
+		query = query.Where(session+"=?", v)
 	}
 	if k == "sessions" {
-		rows, err := st.db.WithContext(ctx).Raw("SELECT "+session+",CAST(COALESCE(JSON_EXTRACT(extra,'$.Round'),0) AS UNSIGNED), trace, MIN(at),MAX(at),MAX(failed OR level='ERROR'),COUNT(*),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" AND trace<>'' AND "+session+"<>'' GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 501", args...).Rows()
+		rows, err := query.Select(session + ",CAST(COALESCE(JSON_EXTRACT(extra,'$.Round'),0) AS UNSIGNED), trace, MIN(at),MAX(at),MAX(failed OR level='ERROR'),COUNT(*)," + degradedSQL + "," + businessErrorSQL).
+			Where("trace<>'' AND " + session + "<>''").
+			Group("1,2,3").Order("5 DESC").Limit(501).Rows()
 		if err != nil {
-			return nil, model.Failure("sessions failed")
+			return nil, dto.Failure("sessions failed")
 		}
 		defer rows.Close()
 		type turn struct {
@@ -49,36 +48,36 @@ func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
 		for rows.Next() {
 			var x turn
 			if rows.Scan(&x.Session, &x.Round, &x.Trace, &x.Start, &x.End, &x.Failed, &x.Count, &x.Degraded, &x.BusinessFailed) != nil {
-				return nil, model.Failure("decode failed")
+				return nil, dto.Failure("decode failed")
 			}
 			list = append(list, x)
 		}
 		if rows.Err() != nil {
-			return nil, model.Failure("read failed")
+			return nil, dto.Failure("read failed")
 		}
 		return map[string]any{"rows": list[:min(500, len(list))], "truncated": len(list) > 500}, nil
 	}
 	if k != "llm" && k != "rag" && k != "wait" && k != "runtime" {
-		return nil, model.Invalid("bad kind")
+		return nil, dto.Invalid("bad kind")
 	}
 	limit := st.cfg.AnalysisRows
 	if k == "runtime" {
 		limit = 20000
 		k = "resource"
-		where += " AND service<>'WSL'"
+		query = query.Where("service<>'WSL'")
 	}
-	rows, err := st.db.WithContext(ctx).Raw("SELECT * FROM events WHERE "+where+" AND kind=? ORDER BY at DESC,id DESC LIMIT ?", append(args, k, limit+1)...).Rows()
+	rows, err := query.Where("kind=?", k).Order("at DESC,id DESC").Limit(limit + 1).Rows()
 	if err != nil {
-		return nil, model.Failure("analysis failed")
+		return nil, dto.Failure("analysis failed")
 	}
 	defer rows.Close()
-	list := []model.Row{}
+	list := []dto.Row{}
 	limited := false
 	budget := 16 << 20
 	for rows.Next() {
 		e, err := scanEvent(st.db, rows)
 		if err != nil {
-			return nil, model.Failure("decode failed")
+			return nil, dto.Failure("decode failed")
 		}
 		budget -= len(e.Extra.Payload) + len(e.Message)
 		if len(list) >= limit || budget < 0 {
@@ -88,7 +87,7 @@ func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
 		list = append(list, e)
 	}
 	if rows.Err() != nil {
-		return nil, model.Failure("read failed")
+		return nil, dto.Failure("read failed")
 	}
 	return map[string]any{"rows": list, "truncated": limited}, nil
 }

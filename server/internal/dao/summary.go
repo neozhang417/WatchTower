@@ -1,7 +1,6 @@
 package dao
 
 import (
-	"context"
 	"maps"
 	"net/url"
 	"sync"
@@ -12,14 +11,14 @@ import (
 )
 
 // Bound the number of groups even when clients supply arbitrary function names.
-func summarize(ctx context.Context, tx *gorm.DB, where string, args []any, lo, hi, step int64) (dto.LogSummary, error) {
+func summarize(window *gorm.DB, lo, hi, step int64) (dto.LogSummary, error) {
 	s := dto.LogSummary{Levels: map[string]int{}, Methods: map[string]int{}}
 	for at := lo; at < hi; at += step {
 		s.Timeline = append(s.Timeline, dto.LogBin{At: at})
 	}
-	rows, err := tx.WithContext(ctx).Raw(`SELECT (at-?) DIV ? AS bucket, level,
+	rows, err := window.Select(`(at-?) DIV ? AS bucket, level,
  CASE WHEN func IN ('BM25.Retrieve','Milvus.RetrieveByUser','Milvus.Retrieve','RRF.Retrieve') THEN func ELSE '' END AS method,
- COUNT(*) FROM events WHERE `+where+" GROUP BY bucket,level,method", append([]any{lo, step}, args...)...).Rows()
+ COUNT(*)`, lo, step).Group("bucket,level,method").Rows()
 	if err != nil {
 		return s, err
 	}
@@ -78,14 +77,14 @@ func (summaries *summaryCache) newKey(params url.Values) summaryKey {
 	return summaryKey{generation: generation, query: params.Encode()}
 }
 
-func (summaries *summaryCache) read(key summaryKey, ctx context.Context, tx *gorm.DB, where string, args []any, lo, hi, step int64) (dto.LogSummary, error) {
+func (summaries *summaryCache) read(key summaryKey, window *gorm.DB, lo, hi, step int64) (dto.LogSummary, error) {
 	summaries.Lock()
 	s, found := summaries.data[key]
 	summaries.Unlock()
 	if found {
 		return s, nil
 	}
-	s, err := summarize(ctx, tx, where, args, lo, hi, step)
+	s, err := summarize(window, lo, hi, step)
 	if err == nil && len(key.query) < 8192 {
 		summaries.Lock()
 		if key.generation == summaries.generation {

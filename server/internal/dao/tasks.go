@@ -7,38 +7,37 @@ import (
 	"time"
 
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 )
 
 func (st *Store) tasks(ctx context.Context, q url.Values, p string, lo, hi int64) (any, error) {
 	// Filter by the planned time, including plans reported before this window
 	// and callbacks reported after it. Keep each occurrence contiguous.
 	const scheduled = "CAST(JSON_EXTRACT(extra,'$.Payload.Scheduled') AS UNSIGNED)"
-	where := "project=? AND kind='task' AND " + scheduled + ">=? AND " + scheduled + "<?"
-	args := []any{p, lo, hi}
+	query := st.events(ctx).Where("project=? AND kind='task' AND "+scheduled+">=? AND "+scheduled+"<?", p, lo, hi)
 	if p == "ZTimer" {
-		where += " AND service='ztimer'"
+		query = query.Where("service='ztimer'")
 	}
 	if task := q.Get("task"); task != "" {
-		where += " AND task=?"
-		args = append(args, task)
+		query = query.Where("task=?", task)
 	}
-	rows, err := st.db.WithContext(ctx).Raw("SELECT task,name,value,extra,trace,span,service,failed,at FROM events WHERE "+where+" ORDER BY "+scheduled+" DESC,task,CAST(JSON_EXTRACT(extra,'$.Payload.Occurred') AS UNSIGNED),id LIMIT 5001", args...).Rows()
+	rows, err := query.Select("task,name,value,extra,trace,span,service,failed,at").
+		Order(scheduled + " DESC,task,CAST(JSON_EXTRACT(extra,'$.Payload.Occurred') AS UNSIGNED),id").Limit(5001).Rows()
 	if err != nil {
-		return nil, model.Failure("task query failed")
+		return nil, dto.Failure("task query failed")
 	}
 	defer rows.Close()
-	list := []model.TaskRun{}
+	list := []dto.TaskRun{}
 	truncated := false
 	budget := 16 << 20
 	for i := 0; rows.Next(); i++ {
 		var id string
 		var raw []byte
-		var s model.TaskStep
+		var s dto.TaskStep
 		var x wt.Extra
 		var failed bool
 		if rows.Scan(&id, &s.Stage, &s.Millis, &raw, &s.Trace, &s.Span, &s.Service, &failed, &s.At) != nil || json.Unmarshal(raw, &x) != nil || json.Unmarshal(x.Payload, &s.TaskPoint) != nil {
-			return nil, model.Failure("task decode failed")
+			return nil, dto.Failure("task decode failed")
 		}
 		n := len(list)
 		same := n > 0 && list[n-1].Task == id && list[n-1].Scheduled == s.Scheduled
@@ -51,7 +50,7 @@ func (st *Store) tasks(ctx context.Context, q url.Values, p string, lo, hi int64
 			break
 		}
 		if !same {
-			list = append(list, model.TaskRun{Task: id, Scheduled: s.Scheduled})
+			list = append(list, dto.TaskRun{Task: id, Scheduled: s.Scheduled})
 		}
 		s.Status, s.Business, s.Reason, s.HTTPStatus = x.Status, x.Business, x.Reason, x.HTTPStatus
 		if s.Status == "" {
@@ -64,7 +63,7 @@ func (st *Store) tasks(ctx context.Context, q url.Values, p string, lo, hi int64
 		run.Steps = append(run.Steps, s)
 	}
 	if rows.Err() != nil {
-		return nil, model.Failure("task read failed")
+		return nil, dto.Failure("task read failed")
 	}
 	now := time.Now().UnixMilli()
 	for i := range list {

@@ -1,4 +1,4 @@
-package model
+package dto
 
 type Invalid string
 

@@ -6,8 +6,9 @@ import (
 	"sort"
 	"sync"
 	"time"
+
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 )
 
 // Keep only known identifiers and fixed reasons. Malformed input must not
@@ -43,7 +44,7 @@ func (a *Service) NoteBatch(e wt.Event, reason string) {
 func (a *Service) Diagnostics(ctx context.Context, q url.Values) (any, error) {
 	p := q.Get("project")
 	if a.cfg.Projects[p] == nil {
-		return nil, model.Invalid("project")
+		return nil, dto.Invalid("project")
 	}
 	list := []receipt{}
 	a.receipts.Lock()
@@ -65,7 +66,7 @@ func (a *Service) invalidReason(e wt.Event) string {
 		return "unknown service"
 	case e.Kind == "heartbeat" && (e.Name == "" || len(e.Name) > 128):
 		return "invalid fields"
-	case !model.Allowed(e.Kind):
+	case !allowedKind(e.Kind):
 		return "unknown kind"
 	case e.At <= 0 || e.At > 253402300799999:
 		return "invalid timestamp"

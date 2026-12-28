@@ -1,14 +1,16 @@
-package infrastructure
+package database
 
 import (
 	"database/sql"
 	"errors"
-	"github.com/go-sql-driver/mysql"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
+
 	"watchtower.local/server/internal/config"
 )
 

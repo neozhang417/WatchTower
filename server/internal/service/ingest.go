@@ -3,9 +3,10 @@ package service
 import (
 	"log"
 	"time"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/config"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 )
 
 func (a *Service) Ingest(es []wt.Event, token string) error {
@@ -16,19 +17,19 @@ func (a *Service) Ingest(es []wt.Event, token string) error {
 			data, err := wt.CleanPayload(e.Extra.Payload)
 			if err != nil {
 				a.NoteBatch(*e, "invalid payload")
-				return model.Invalid("invalid payload")
+				return dto.Invalid("invalid payload")
 			}
 			e.Extra.Payload = data
 		}
 		e.PrepareAnalysis()
 		if reason := a.invalidReason(*e); reason != "" {
 			a.NoteBatch(*e, reason)
-			return model.Invalid(reason)
+			return dto.Invalid(reason)
 		}
 	}
 	a.received.Add(uint64(len(es)))
 	start := time.Now()
-	committed, err := a.repo.Append(es, token)
+	committed, err := a.store.Append(es, token)
 	a.writes.observe(start)
 	if committed {
 		a.inserted.Add(uint64(len(es)))
@@ -37,7 +38,7 @@ func (a *Service) Ingest(es []wt.Event, token string) error {
 		a.writeFailures.Add(1)
 		log.Print(err)
 		a.NoteBatch(es[0], "storage unavailable")
-		return model.Busy("storage unavailable")
+		return dto.Busy("storage unavailable")
 	}
 	seen := map[[2]string]bool{}
 	for _, e := range es {

@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 )
 
 func simulatedSDK(t *testing.T, p, s string) func() {
@@ -72,7 +73,7 @@ func TestRAGDecisionAndWait(t *testing.T) {
 			t.Fatal(raw)
 		}
 	}
-	v, err := repo.AlarmValue(model.Alarm{Project: "InterviewAgent", Service: "rag", Signal: "zero", Minutes: 1}, now)
+	v, err := repo.AlarmValue(dto.Alarm{Project: "InterviewAgent", Service: "rag", Signal: "zero", Minutes: 1}, now)
 	if err != nil || !v.Valid || v.Float64 != 1 {
 		t.Fatal(v, err)
 	}
@@ -108,7 +109,7 @@ func TestTaskLifecycle(t *testing.T) {
 	}
 	stop()
 	path := "analysis?project=ZTimer&from=2000&to=2001&kind=task"
-	var res struct{ Rows []model.TaskRun }
+	var res struct{ Rows []dto.TaskRun }
 	raw := apiCall(t, "GET", path, "", 200)
 	if json.Unmarshal([]byte(raw), &res) != nil || len(res.Rows) != 6 {
 		t.Fatal(raw)

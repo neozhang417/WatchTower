@@ -9,8 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
 	wt "watchtower.local/sdk/log"
-	"watchtower.local/server/internal/migrations"
+	"watchtower.local/server/internal/database"
 )
 
 func TestReplayAfterRestart(t *testing.T) {
@@ -115,11 +116,26 @@ func TestLegacySchemaUpgrade(t *testing.T) {
 	if _, err := db.Exec("ALTER TABLE watchtower_test.events DROP COLUMN extra"); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrations.EnsureExtraColumn(orm); err != nil {
+	if _, err := db.Exec("ALTER TABLE watchtower_test.alarm_rules DROP COLUMN created"); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrations.EnsureExtraColumn(orm); err != nil {
+	if _, err := db.Exec("INSERT INTO alarm_rules(project,minutes_window) VALUES ('WatchTower', 15)"); err != nil {
 		t.Fatal(err)
+	}
+	// Reading the old fields still works before initialization.
+	var msg string
+	if err := db.QueryRow("SELECT message FROM events").Scan(&msg); err != nil || msg != "before upgrade" {
+		t.Fatal(msg, err)
+	}
+	if err := database.Apply(orm); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Apply(orm); err != nil {
+		t.Fatal(err)
+	}
+	var minutes, created int
+	if err := db.QueryRow("SELECT minutes_window,created FROM alarm_rules").Scan(&minutes, &created); err != nil || minutes != 15 || created != 0 {
+		t.Fatal(minutes, created, err)
 	}
 	send(t, []wt.Event{event(1001, "after upgrade")}, "after", 204)
 	d := logs(t, 1000, 1002, "")

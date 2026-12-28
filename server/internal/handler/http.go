@@ -6,8 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+
 	"watchtower.local/server/internal/config"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/service"
 )
 
@@ -28,13 +29,13 @@ func respond(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		code := 500
 		switch err.(type) {
-		case model.Limit:
+		case dto.Limit:
 			code = 429
-		case model.Invalid:
+		case dto.Invalid:
 			code = 400
-		case model.Missing:
+		case dto.Missing:
 			code = 404
-		case model.Busy:
+		case dto.Busy:
 			code = 503
 		}
 		http.Error(w, err.Error(), code)
