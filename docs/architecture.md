@@ -1,0 +1,60 @@
+# 望塔开发指南
+
+望塔保持单进程部署，Go SDK 独立成模块。浏览器和 SDK 都沿用原有 API。启动时读取一次配置，连接 MySQL，执行建表与升级，创建服务和路由。监听成功后启动后台任务。收到 SIGINT 或 SIGTERM 后停止接收新请求，等待后台任务退出，最后关闭连接池。
+
+## 后端
+
+| 目录（相对 server） | 负责的工作 |
+| --- | --- |
+| `cmd/watchtower` | 进程入口和退出信号 |
+| `internal/bootstrap` | 装配依赖、启动与停止 HTTP 服务 |
+| `internal/config` | 默认值、环境变量解析、范围校验、项目及服务名 |
+| `internal/router`、`internal/middleware` | 装配路由、静态资源、本机访问和请求来源检查 |
+| `internal/handler` | 在 `API.Bind` 注册端点，解析请求，映射 HTTP 状态，处理流式下载 |
+| `internal/service` | 批次校验、查询聚合、异常现场、告警、动态调试授权和诊断 |
+| `internal/model`、`internal/dto` | 领域数据和计算、请求及查询快照类型 |
+| `internal/repository` | 事件和告警存储接口、流式读取接口 |
+| `internal/repository/mysql` | 参数化 SQL、快照、分页、批次事务和查询缓存 |
+| `internal/infrastructure`、`internal/migrations` | 打开连接池和执行幂等升级 |
+| `internal/worker`、`internal/collector` | 定时调度、当前进程与 WSL 资源采集、日志解析 |
+| `tests` | 临时数据库集成测试、浏览器验证和负载测试 |
+
+HTTP 处理函数依赖服务，服务依赖仓储接口。业务代码不读取进程环境变量。配置、数据库、统计缓存、告警锁和临时规则按实例创建。测试夹具仅供串行的数据库用例共用，各用例会清理临时库。不要将这些共享表测试标为并行。
+
+### 增加查询条件
+
+1. 在 `service/query.go` 判断参数含义。需要增加公共参数时更新 `dto.Search`。在 `repository/mysql/query.go` 添加过滤条件。列名用白名单，值用参数绑定。
+2. 时间范围使用左闭右开区间。总数、最新时间与当前页共用一次读事务。摘要缓存键会从参数副本中去掉页码、排序、快照编号和分组，快照编号单独参与匹配。
+3. 新的统计计算放入 model 或 service。参考 `service/query_test.go`，使用内存数据验证空结果、忽略规则和统计口径，再在 `tests` 验证 SQL 与跨页一致性。
+4. 在对应前端功能目录接入参数，补上浏览器场景。涉及用户保存的视图时，保留旧值读取逻辑。
+
+### 增加事件或后台任务
+
+- 新事件同时核对 SDK 字段、脱敏、服务端白名单和存储映射。批次标识、事件、异常引用、可选文件偏移共用一次写事务。服务端去重窗口与 SDK 补传时限相互依赖。
+- 数据表变更需兼容存量数据。当前事件写入和读取依赖列序，改表前同步核对 `ingest.go`、`store.go`、迁移和测试数据生成器。
+- 周期任务在 `worker.Run` 注册，间隔从 config 读取。单次工作由服务或采集器执行。先完成当前轮再等待下一轮，同一任务不会重叠执行。
+
+## 前端
+
+`web/src/main.tsx` 加载公开设置并挂载 React。`app/App.tsx` 组合页面，`app/navigation.ts` 保存标签与视图定义，`app/useWorkspace.ts` 负责项目、筛选、时间窗口、分页快照、请求取消和历史导航。UI 沿用原有表格与筛选交互。
+
+| 功能目录 | 组件 |
+| --- | --- |
+| `features/monitoring` | 筛选、指标、分组、趋势、明细表 |
+| `features/logs` | 日志摘要、高级查询、上下文和错误聚类 |
+| `features/traces` | 调试授权、调用树、瀑布图、双 Trace 对比 |
+| `features/analysis` | RAG、模型、会话、任务、运行时与诊断 |
+| `features/alerts` | 告警规则、历史和轮询 |
+| `shared`、`styles` | 共享类型、格式化、快照和状态组件、样式入口 |
+
+## 验证
+
+在 WSL 的仓库根目录运行。完整测试会启动临时 MySQL 8.4，保持独立端口与数据目录。单独执行 Go 单元测试会跳过需要临时库的用例。
+
+```bash
+go test -race ./server/... ./sdk/...
+WT_ADAPTERS=1 WT_ROLLING=1 WT_MYSQL_TMPFS=2g WT_MILLION=1 ./scripts/test-standalone.sh
+WT_LOAD=1 go test ./sdk/log -run 'TestBurst|TestRequestLatency|TestOfflineBurstReplay' -bench . -benchmem -count=1 -v
+```
+
+SDK 压测的 HTTP 接收端仅解码，不写 MySQL。未开启磁盘缓存的离线用例预期丢弃，开启缓存后的补传用例要求待发送和丢弃计数都为零。数据库实测使用 TestMySQLBurst、TestRollingQueries 与 TestMillionLogs。

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compare } from "./src/traceDiff.ts";
+import { compare } from "./src/features/traces/traceDiff.ts";
 
 function call(Span, Name, Parent = "", extra = {}) {
   return {
