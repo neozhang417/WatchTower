@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"watchtower.local/server/internal/config"
-	"watchtower.local/server/internal/migrations"
 )
 
 func Open(c config.Config) (*sql.DB, error) {
@@ -49,9 +48,5 @@ func Connect(cfg *mysql.Config, size int) (*sql.DB, error) {
 	db.SetMaxOpenConns(size)
 	db.SetMaxIdleConns(min(8, size))
 	db.SetConnMaxLifetime(3 * time.Minute)
-	if err := migrations.Apply(db); err != nil {
-		db.Close()
-		return nil, err
-	}
 	return db, nil
 }

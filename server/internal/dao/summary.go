@@ -1,11 +1,13 @@
-package mysql
+package dao
 
 import (
 	"context"
-	"gorm.io/gorm"
 	"maps"
 	"net/url"
 	"sync"
+
+	"gorm.io/gorm"
+
 	"watchtower.local/server/internal/dto"
 )
 

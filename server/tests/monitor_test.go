@@ -115,10 +115,10 @@ func TestLegacySchemaUpgrade(t *testing.T) {
 	if _, err := db.Exec("ALTER TABLE watchtower_test.events DROP COLUMN extra"); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrations.EnsureExtraColumn(db); err != nil {
+	if err := migrations.EnsureExtraColumn(orm); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrations.EnsureExtraColumn(db); err != nil {
+	if err := migrations.EnsureExtraColumn(orm); err != nil {
 		t.Fatal(err)
 	}
 	send(t, []wt.Event{event(1001, "after upgrade")}, "after", 204)

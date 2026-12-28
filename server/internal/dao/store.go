@@ -1,34 +1,24 @@
-package mysql
+package dao
 
 import (
-	"database/sql"
-	"encoding/json"
 	"gorm.io/gorm"
-	"watchtower.local/server/internal/dto"
 
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/config"
-	"watchtower.local/server/internal/model"
+	"watchtower.local/server/internal/dto"
+	"watchtower.local/server/internal/repository"
 )
+
+var _ repository.Store = (*Store)(nil)
 
 type Store struct {
 	db        *gorm.DB
 	cfg       config.Config
 	summaries summaryCache
-	batches   batchStatements
 }
 
 func New(db *gorm.DB, cfg config.Config) *Store {
 	return &Store{db: db, cfg: cfg, summaries: summaryCache{data: make(map[summaryKey]dto.LogSummary), limit: cfg.CacheEntries}}
-}
-func ScanEvent(rows *sql.Rows) (model.Row, error) {
-	var e model.Row
-	var extra []byte
-	err := rows.Scan(&e.ID, &e.Project, &e.Service, &e.Kind, &e.At, &e.Name, &e.Level, &e.Message, &e.Trace, &e.Span, &e.Parent, &e.User, &e.Agent, &e.Function, &e.Resource, &e.Task, &e.Code, &e.Value, &e.Failed, &extra)
-	if err == nil && len(extra) > 0 {
-		err = json.Unmarshal(extra, &e.Extra)
-	}
-	return e, err
 }
 
 const businessSQL = "JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Business'))"

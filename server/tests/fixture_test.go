@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 	"watchtower.local/server/internal/config"
+	"watchtower.local/server/internal/dao"
 	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/model"
-	store "watchtower.local/server/internal/repository/mysql"
 	"watchtower.local/server/internal/router"
 	"watchtower.local/server/internal/service"
 )
@@ -16,12 +16,12 @@ import (
 var db *sql.DB
 var orm *gorm.DB
 var cfg = config.Defaults()
-var repo = store.New(nil, cfg)
+var repo = dao.New(nil, cfg)
 var svc = service.New(cfg, repo)
 
 func configure(c config.Config) {
 	cfg = c
-	repo = store.New(orm, c)
+	repo = dao.New(orm, c)
 	svc = service.New(c, repo)
 }
 func routes() http.Handler { return router.New(cfg, svc) }

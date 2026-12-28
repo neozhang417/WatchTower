@@ -1,9 +1,10 @@
-package mysql
+package dao
 
 import (
 	"context"
 	"net/url"
 	"strconv"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/model"
 )
@@ -74,7 +75,7 @@ func (st *Store) Traces(ctx context.Context, q url.Values) (any, error) {
 	truncated := false
 	budget := st.cfg.TraceMiB << 20
 	for rows.Next() {
-		e, err := ScanEvent(rows)
+		e, err := scanEvent(st.db, rows)
 		if err != nil {
 			return nil, model.Failure("decode failed")
 		}

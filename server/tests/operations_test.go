@@ -41,7 +41,7 @@ func TestCanonicalSource(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := migrations.MigrateZTimer(db); err != nil {
+		if err := migrations.MigrateZTimer(orm); err != nil {
 			t.Fatal(err)
 		}
 	}

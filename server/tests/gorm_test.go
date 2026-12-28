@@ -11,9 +11,9 @@ import (
 
 	"gorm.io/gorm"
 	wt "watchtower.local/sdk/log"
+	"watchtower.local/server/internal/dao"
 	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/model"
-	store "watchtower.local/server/internal/repository/mysql"
 )
 
 func TestBoundValues(t *testing.T) {
@@ -84,7 +84,7 @@ func TestGORMAlarmValues(t *testing.T) {
 func TestBoundBatchRollback(t *testing.T) {
 	isolatedStore(t)
 	db.SetMaxOpenConns(1)
-	batch := make([]wt.Event, 256)
+	batch := make([]wt.Event, 513)
 	for i := range batch {
 		batch[i] = event(1000+int64(i), "O'Brien ?")
 	}
@@ -102,7 +102,7 @@ func TestBoundBatchRollback(t *testing.T) {
 			token = "next"
 			batch = nil
 		}
-		ok, err := repo.Write(batch, token, store.Checkpoint(file, 4, i, 1000))
+		ok, err := repo.Write(batch, token, dao.Checkpoint(file, 4, i, 1000))
 		if err != nil || !ok {
 			t.Fatal(ok, err)
 		}
@@ -110,7 +110,24 @@ func TestBoundBatchRollback(t *testing.T) {
 			t.Fatal(inode, pos, stamp)
 		}
 	}
-	if logs(t, 1, 2000, "").Total.Count != 256 {
+	if logs(t, 1, 2000, "").Total.Count != 513 {
 		t.Fatal("replay mismatch")
+	}
+}
+
+func TestIncidentLastSeenOutOfOrder(t *testing.T) {
+	isolatedStore(t)
+	for _, at := range []int64{100, 300, 200} {
+		e := event(at, "timed out")
+		e.Level = "ERROR"
+		e.Failed = true
+		if ok, err := repo.Append([]wt.Event{e}, ""); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	var count int
+	var last int64
+	if err := db.QueryRow("SELECT COUNT(*),MAX(last_seen) FROM incident_refs").Scan(&count, &last); err != nil || count != 1 || last != 300 {
+		t.Fatal(count, last, err)
 	}
 }

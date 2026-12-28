@@ -1,10 +1,11 @@
-package mysql
+package dao
 
 import (
 	"context"
 	"encoding/json"
 	"net/url"
 	"time"
+
 	wt "watchtower.local/sdk/log"
 	"watchtower.local/server/internal/model"
 )

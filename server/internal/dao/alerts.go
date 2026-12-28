@@ -1,37 +1,20 @@
-package mysql
+package dao
 
 import (
 	"database/sql"
+
 	"gorm.io/gorm"
+
+	"watchtower.local/server/internal/entity"
 	"watchtower.local/server/internal/model"
 )
 
-type alarmRule struct {
-	ID                                   int64
-	Project, Service, Indicator, Keyword string
-	Threshold                            float64
-	MinutesWindow                        int
-	Active                               bool
-	Muted, Changed, Created              int64
-	ObservedValue                        sql.NullFloat64
-}
-
-func (alarmRule) TableName() string { return "alarm_rules" }
-
-type alarmHistory struct {
-	ID, RuleID, At                              int64
-	Project, Service, Indicator, Keyword, State string
-	Value                                       float64
-}
-
-func (alarmHistory) TableName() string { return "alarm_history" }
-
 func (st *Store) AlarmList(project string) ([]model.Alarm, error) {
-	q := st.db.Model(&alarmRule{})
+	q := st.db.Model(&entity.AlarmRule{})
 	if project != "" {
 		q = q.Where("project = ?", project)
 	}
-	var rows []alarmRule
+	var rows []entity.AlarmRule
 	if err := q.Order("id DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -104,32 +87,32 @@ func (st *Store) SaveState(x model.Alarm, now int64, v sql.NullFloat64, active b
 				state = "触发"
 			}
 			x.Changed = now
-			h := alarmHistory{Project: x.Project, RuleID: x.ID, Service: x.Service, Indicator: x.Signal, Keyword: x.Keyword, State: state, Value: v.Float64, At: now}
+			h := entity.AlarmHistory{Project: x.Project, RuleID: x.ID, Service: x.Service, Indicator: x.Signal, Keyword: x.Keyword, State: state, Value: v.Float64, At: now}
 			if err := tx.Create(&h).Error; err != nil {
 				return err
 			}
 		}
 		// Include false and NULL when an alarm recovers or has no observations.
-		return tx.Model(&alarmRule{}).Where("id = ? AND project = ?", x.ID, x.Project).Updates(map[string]any{
+		return tx.Model(&entity.AlarmRule{}).Where("id = ? AND project = ?", x.ID, x.Project).Updates(map[string]any{
 			"active": active, "changed": x.Changed, "observed_value": v,
 		}).Error
 	})
 }
 func (st *Store) CreateAlarm(p string, x model.Alarm, since int64) error {
-	return st.db.Create(&alarmRule{Project: p, Service: x.Service, Indicator: x.Signal, Keyword: x.Keyword, Threshold: x.Threshold, MinutesWindow: x.Minutes, Created: since}).Error
+	return st.db.Create(&entity.AlarmRule{Project: p, Service: x.Service, Indicator: x.Signal, Keyword: x.Keyword, Threshold: x.Threshold, MinutesWindow: x.Minutes, Created: since}).Error
 }
 func (st *Store) Mute(p string, id, until int64) error {
-	return st.db.Model(&alarmRule{}).Where("id = ? AND project = ?", id, p).Update("muted", until).Error
+	return st.db.Model(&entity.AlarmRule{}).Where("id = ? AND project = ?", id, p).Update("muted", until).Error
 }
 func (st *Store) DeleteAlarm(p string, id int64) error {
-	return st.db.Where("id = ? AND project = ?", id, p).Delete(&alarmRule{}).Error
+	return st.db.Where("id = ? AND project = ?", id, p).Delete(&entity.AlarmRule{}).Error
 }
 func (st *Store) Alerts(p string) (any, error) {
 	list, err := st.AlarmList(p)
 	if err != nil {
 		return nil, model.Failure("read failed")
 	}
-	var rows []alarmHistory
+	var rows []entity.AlarmHistory
 	if err := st.db.Where("project = ?", p).Order("id DESC").Limit(100).Find(&rows).Error; err != nil {
 		return nil, model.Failure("history failed")
 	}

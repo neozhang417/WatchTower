@@ -1,9 +1,10 @@
-package mysql
+package dao
 
 import (
 	"context"
 	"net/url"
 	"strconv"
+
 	"watchtower.local/server/internal/model"
 )
 
@@ -75,7 +76,7 @@ func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
 	limited := false
 	budget := 16 << 20
 	for rows.Next() {
-		e, err := ScanEvent(rows)
+		e, err := scanEvent(st.db, rows)
 		if err != nil {
 			return nil, model.Failure("decode failed")
 		}

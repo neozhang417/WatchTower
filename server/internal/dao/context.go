@@ -1,4 +1,4 @@
-package mysql
+package dao
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"strconv"
+
 	"watchtower.local/server/internal/model"
 )
 
@@ -32,7 +33,7 @@ func (st *Store) Surrounding(ctx context.Context, q url.Values) (any, error) {
 	defer rows.Close()
 	out := []model.Row{}
 	for rows.Next() {
-		e, err := ScanEvent(rows)
+		e, err := scanEvent(st.db, rows)
 		if err != nil {
 			return nil, model.Failure("decode failed")
 		}

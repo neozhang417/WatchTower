@@ -1,13 +1,13 @@
-package mysql
+package dao
 
 import (
 	"context"
 	"database/sql"
-	"watchtower.local/server/internal/dto"
-
 	"strconv"
 	"strings"
+
 	wt "watchtower.local/sdk/log"
+	"watchtower.local/server/internal/dto"
 	"watchtower.local/server/internal/model"
 )
 
@@ -146,7 +146,7 @@ func (st *Store) Search(ctx context.Context, in dto.Search, visit func(model.Row
 	}
 	defer res.Close()
 	for res.Next() {
-		e, err := ScanEvent(res)
+		e, err := scanEvent(st.db, res)
 		if err != nil {
 			return nil, model.Failure("decode failed")
 		}

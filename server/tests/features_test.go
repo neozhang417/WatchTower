@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 	wt "watchtower.local/sdk/log"
-	store "watchtower.local/server/internal/repository/mysql"
+	"watchtower.local/server/internal/dao"
 )
 
 func TestPlatformFeatures(t *testing.T) {
@@ -78,7 +78,7 @@ func TestPlatformFeatures(t *testing.T) {
 }
 func TestExpressionValidation(t *testing.T) {
 	for _, raw := range []string{"project=x", "user=1;DELETE", "tag.!=1", "payload.x > abc", "(level=INFO", "message~\"[\""} {
-		if _, _, err := store.Expression(raw); err == nil {
+		if _, _, err := dao.Expression(raw); err == nil {
 			t.Fatal(raw)
 		}
 	}

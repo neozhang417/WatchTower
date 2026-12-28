@@ -7,8 +7,8 @@ import (
 	"net"
 	"net/http"
 	"watchtower.local/server/internal/config"
+	"watchtower.local/server/internal/dao"
 	"watchtower.local/server/internal/infrastructure"
-	store "watchtower.local/server/internal/repository/mysql"
 	"watchtower.local/server/internal/router"
 	"watchtower.local/server/internal/service"
 	"watchtower.local/server/internal/worker"
@@ -28,8 +28,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	repo := store.New(orm, c)
-	defer repo.Close()
+	repo := dao.New(orm, c)
 	a := service.New(c, repo)
 	s := http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", c.Port), Handler: router.New(c, a), ReadHeaderTimeout: c.HeaderTimeout, ReadTimeout: c.ReadTimeout}
 	ln, err := net.Listen("tcp", s.Addr)

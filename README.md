@@ -4,7 +4,7 @@ Go SDK、Go 服务端和 React 管理台共用此仓库。默认进入被调监�
 
 ## 开发入口
 
-MySQL 仓储使用 [GORM 和参数化查询](docs/architecture.md#gorm-与-sql-参数绑定)，沿用既有表结构和迁移流程。运行方式仍为 `./start.sh`。仅构建后端可在仓库根目录运行 `go build -o bin/watchtower ./server/cmd/watchtower`。前端入口为 `web/src/main.tsx`。
+MySQL 访问分为 `dao`（数据库操作）和 `entity`（表映射），统一使用 [GORM 和参数化查询](docs/architecture.md#gorm-与-sql-参数绑定)，沿用既有表结构和迁移流程。运行方式仍为 `./start.sh`。仅构建后端可在仓库根目录运行 `go build -o bin/watchtower ./server/cmd/watchtower`。前端入口为 `web/src/main.tsx`。
 
 - [目录、依赖方向与扩展步骤](docs/architecture.md)
 - [运行配置与默认值](docs/configuration.md)

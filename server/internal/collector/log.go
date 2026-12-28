@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 	wt "watchtower.local/sdk/log"
-	store "watchtower.local/server/internal/repository/mysql"
+	"watchtower.local/server/internal/dao"
 )
 
 var ansi = regexp.MustCompile("\\x1b\\[[0-9;]*m")
@@ -77,7 +77,7 @@ func Parse(s, p, svc string, stamp int64) wt.Event {
 	}
 	return e
 }
-func Tail(repo *store.Store, days int, path, p, s string) error {
+func Tail(repo *dao.Store, days int, path, p, s string) error {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
@@ -131,7 +131,7 @@ func Tail(repo *store.Store, days int, path, p, s string) error {
 		if prev == pos {
 			break
 		}
-		if _, err := repo.Write(es, "", store.Checkpoint(path, st.Ino, pos, stamp)); err != nil {
+		if _, err := repo.Write(es, "", dao.Checkpoint(path, st.Ino, pos, stamp)); err != nil {
 			return err
 		}
 	}

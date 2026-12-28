@@ -1,8 +1,11 @@
-package mysql
+package dao
 
 import (
 	"context"
 	"database/sql"
+
+	"gorm.io/gorm"
+
 	"watchtower.local/server/internal/model"
 	"watchtower.local/server/internal/repository"
 )
@@ -33,13 +36,16 @@ func (st *Store) Incidents(ctx context.Context, p, svc string, lo, hi int64) (re
 	return st.stream(ctx, "SELECT * FROM events WHERE "+where+" ORDER BY at DESC,trace,id DESC LIMIT ?", append(args, st.cfg.IncidentLimit+1)...)
 }
 
-type cursor struct{ *sql.Rows }
+type cursor struct {
+	*sql.Rows
+	db *gorm.DB
+}
 
-func (c cursor) Event() (model.Row, error) { return ScanEvent(c.Rows) }
+func (c cursor) Event() (model.Row, error) { return scanEvent(c.db, c.Rows) }
 func (st *Store) stream(ctx context.Context, query string, args ...any) (repository.Cursor, error) {
 	rows, err := st.db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
-	return cursor{rows}, nil
+	return cursor{Rows: rows, db: st.db}, nil
 }
