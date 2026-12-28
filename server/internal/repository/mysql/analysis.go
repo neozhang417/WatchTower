@@ -34,7 +34,7 @@ func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
 		args = append(args, v)
 	}
 	if k == "sessions" {
-		rows, err := st.db.QueryContext(ctx, "SELECT "+session+",CAST(COALESCE(JSON_EXTRACT(extra,'$.Round'),0) AS UNSIGNED), trace, MIN(at),MAX(at),MAX(failed OR level='ERROR'),COUNT(*),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" AND trace<>'' AND "+session+"<>'' GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 501", args...)
+		rows, err := st.db.WithContext(ctx).Raw("SELECT "+session+",CAST(COALESCE(JSON_EXTRACT(extra,'$.Round'),0) AS UNSIGNED), trace, MIN(at),MAX(at),MAX(failed OR level='ERROR'),COUNT(*),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" AND trace<>'' AND "+session+"<>'' GROUP BY 1,2,3 ORDER BY 5 DESC LIMIT 501", args...).Rows()
 		if err != nil {
 			return nil, model.Failure("sessions failed")
 		}
@@ -66,7 +66,7 @@ func (st *Store) Analysis(ctx context.Context, q url.Values) (any, error) {
 		k = "resource"
 		where += " AND service<>'WSL'"
 	}
-	rows, err := st.db.QueryContext(ctx, "SELECT * FROM events WHERE "+where+" AND kind=? ORDER BY at DESC,id DESC LIMIT ?", append(args, k, limit+1)...)
+	rows, err := st.db.WithContext(ctx).Raw("SELECT * FROM events WHERE "+where+" AND kind=? ORDER BY at DESC,id DESC LIMIT ?", append(args, k, limit+1)...).Rows()
 	if err != nil {
 		return nil, model.Failure("analysis failed")
 	}

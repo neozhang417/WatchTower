@@ -2,6 +2,7 @@ package tests
 
 import (
 	"database/sql"
+	"gorm.io/gorm"
 	"net/http"
 	"time"
 	"watchtower.local/server/internal/config"
@@ -13,13 +14,14 @@ import (
 )
 
 var db *sql.DB
+var orm *gorm.DB
 var cfg = config.Defaults()
 var repo = store.New(nil, cfg)
 var svc = service.New(cfg, repo)
 
 func configure(c config.Config) {
 	cfg = c
-	repo = store.New(db, c)
+	repo = store.New(orm, c)
 	svc = service.New(c, repo)
 }
 func routes() http.Handler { return router.New(cfg, svc) }

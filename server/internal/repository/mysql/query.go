@@ -16,6 +16,12 @@ import (
 func (st *Store) Search(ctx context.Context, in dto.Search, visit func(model.Row)) (*dto.Snapshot, error) {
 	p, k, q := in.Project, in.Kind, in.Params
 	lo, hi, step, offset := in.From, in.To, in.Step, in.Offset
+	// Never pass a URL value to GORM Order, Table, Select or a SQL fragment.
+	switch q.Get("order") {
+	case "", "asc", "desc":
+	default:
+		return nil, model.Invalid("invalid order")
+	}
 	scope := "project=? AND kind=?"
 	if p == "ZTimer" {
 		scope += " AND service IN ('ztimer','WSL')"
@@ -79,8 +85,8 @@ func (st *Store) Search(ctx context.Context, in dto.Search, visit func(model.Row
 	}
 	// Keep total, latest matching timestamp and page contents on one snapshot.
 	key := st.summaries.newKey(q)
-	tx, err := st.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
+	tx := st.db.WithContext(ctx).Begin(&sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if tx.Error != nil {
 		return nil, model.Busy("database unavailable")
 	}
 	defer tx.Rollback()
@@ -91,17 +97,18 @@ func (st *Store) Search(ctx context.Context, in dto.Search, visit func(model.Row
 		if parseErr != nil || ceiling < 0 {
 			return nil, model.Invalid("invalid ceiling")
 		}
-	} else if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(id),0) FROM events").Scan(&ceiling); err != nil {
+	} else if err := tx.Raw("SELECT COALESCE(MAX(id),0) FROM events").Row().Scan(&ceiling); err != nil {
 		return nil, model.Failure("snapshot failed")
 	}
 	where += " AND id<=?"
 	args = append(args, ceiling)
 	var latest int64
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT at FROM events WHERE "+where+" ORDER BY at DESC,id DESC LIMIT 1),0)", args...).Scan(&latest); err != nil {
+	if err := tx.Raw("SELECT COALESCE((SELECT at FROM events WHERE "+where+" ORDER BY at DESC,id DESC LIMIT 1),0)", args...).Row().Scan(&latest); err != nil {
 		return nil, model.Failure("latest query failed")
 	}
 	where += " AND at>=? AND at<?"
 	args = append(args, lo, hi)
+	var err error
 	var summary dto.LogSummary
 	sql := "SELECT * FROM events WHERE " + where + " ORDER BY at DESC,id DESC"
 	if k == "log" {
@@ -133,7 +140,7 @@ func (st *Store) Search(ctx context.Context, in dto.Search, visit func(model.Row
 			args = append(args, st.cfg.PageSize, offset)
 		}
 	}
-	res, err := tx.QueryContext(ctx, sql, args...)
+	res, err := tx.Raw(sql, args...).Rows()
 	if err != nil {
 		return nil, model.Failure("query failed")
 	}
@@ -148,7 +155,7 @@ func (st *Store) Search(ctx context.Context, in dto.Search, visit func(model.Row
 	if res.Err() != nil {
 		return nil, model.Failure("query interrupted")
 	}
-	if err := tx.Commit(); err != nil {
+	if err := tx.Commit().Error; err != nil {
 		return nil, model.Failure("read interrupted")
 	}
 	return &dto.Snapshot{Ceiling: ceiling, Latest: latest, Summary: summary}, nil

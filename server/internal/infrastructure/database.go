@@ -22,7 +22,6 @@ func Open(c config.Config) (*sql.DB, error) {
 	cfg.Timeout = 3 * time.Second
 	cfg.ReadTimeout = 20 * time.Second
 	cfg.WriteTimeout = 10 * time.Second
-	cfg.InterpolateParams = true
 	buf, err := os.ReadFile(c.Credentials)
 	if err != nil {
 		return nil, err
@@ -38,10 +37,15 @@ func Open(c config.Config) (*sql.DB, error) {
 	return Connect(cfg, c.PoolSize)
 }
 func Connect(cfg *mysql.Config, size int) (*sql.DB, error) {
-	db, err := sql.Open("mysql", cfg.FormatDSN())
+	// Keep credentials and database names out of the DSN parser.
+	opts := cfg.Clone()
+	opts.MultiStatements = false
+	opts.InterpolateParams = false
+	connector, err := mysql.NewConnector(opts)
 	if err != nil {
 		return nil, err
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(size)
 	db.SetMaxIdleConns(min(8, size))
 	db.SetConnMaxLifetime(3 * time.Minute)

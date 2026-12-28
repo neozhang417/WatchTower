@@ -3,6 +3,7 @@ package mysql
 import (
 	"database/sql"
 	"encoding/json"
+	"gorm.io/gorm"
 	"watchtower.local/server/internal/dto"
 
 	wt "watchtower.local/sdk/log"
@@ -11,12 +12,13 @@ import (
 )
 
 type Store struct {
-	db        *sql.DB
+	db        *gorm.DB
 	cfg       config.Config
 	summaries summaryCache
+	batches   batchStatements
 }
 
-func New(db *sql.DB, cfg config.Config) *Store {
+func New(db *gorm.DB, cfg config.Config) *Store {
 	return &Store{db: db, cfg: cfg, summaries: summaryCache{data: make(map[summaryKey]dto.LogSummary), limit: cfg.CacheEntries}}
 }
 func ScanEvent(rows *sql.Rows) (model.Row, error) {
@@ -35,9 +37,10 @@ const degradedSQL = "COALESCE(MAX(" + statusSQL + "='DEGRADED'),0)"
 const businessErrorSQL = "COALESCE(MAX(" + businessSQL + "='ERROR'),0)"
 
 func (st *Store) Runtime() map[string]float64 {
-	m := wt.Runtime(st.db)
+	pool, _ := st.db.DB()
+	m := wt.Runtime(pool)
 	var bytes float64
-	if st.db.QueryRow("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema=DATABASE()").Scan(&bytes) == nil {
+	if st.db.Raw("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables WHERE table_schema=DATABASE()").Row().Scan(&bytes) == nil {
 		m["Database MiB"] = bytes / 1048576
 	}
 	return m

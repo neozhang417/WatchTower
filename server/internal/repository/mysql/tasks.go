@@ -22,7 +22,7 @@ func (st *Store) tasks(ctx context.Context, q url.Values, p string, lo, hi int64
 		where += " AND task=?"
 		args = append(args, task)
 	}
-	rows, err := st.db.QueryContext(ctx, "SELECT task,name,value,extra,trace,span,service,failed,at FROM events WHERE "+where+" ORDER BY "+scheduled+" DESC,task,CAST(JSON_EXTRACT(extra,'$.Payload.Occurred') AS UNSIGNED),id LIMIT 5001", args...)
+	rows, err := st.db.WithContext(ctx).Raw("SELECT task,name,value,extra,trace,span,service,failed,at FROM events WHERE "+where+" ORDER BY "+scheduled+" DESC,task,CAST(JSON_EXTRACT(extra,'$.Payload.Occurred') AS UNSIGNED),id LIMIT 5001", args...).Rows()
 	if err != nil {
 		return nil, model.Failure("task query failed")
 	}

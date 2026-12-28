@@ -2,33 +2,46 @@ package mysql
 
 import (
 	"database/sql"
+	"gorm.io/gorm"
 	"watchtower.local/server/internal/model"
 )
 
-const alarmCols = "id,project,service,indicator,keyword,threshold,minutes_window,active,muted,changed,observed_value,created"
+type alarmRule struct {
+	ID                                   int64
+	Project, Service, Indicator, Keyword string
+	Threshold                            float64
+	MinutesWindow                        int
+	Active                               bool
+	Muted, Changed, Created              int64
+	ObservedValue                        sql.NullFloat64
+}
+
+func (alarmRule) TableName() string { return "alarm_rules" }
+
+type alarmHistory struct {
+	ID, RuleID, At                              int64
+	Project, Service, Indicator, Keyword, State string
+	Value                                       float64
+}
+
+func (alarmHistory) TableName() string { return "alarm_history" }
 
 func (st *Store) AlarmList(project string) ([]model.Alarm, error) {
-	q := "SELECT " + alarmCols + " FROM alarm_rules"
-	var args []any
+	q := st.db.Model(&alarmRule{})
 	if project != "" {
-		q += " WHERE project=?"
-		args = append(args, project)
+		q = q.Where("project = ?", project)
 	}
-	rows, err := st.db.Query(q+" ORDER BY id DESC", args...)
-	if err != nil {
+	var rows []alarmRule
+	if err := q.Order("id DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	a := []model.Alarm{}
-	for rows.Next() {
-		var x model.Alarm
-		if err = rows.Scan(&x.ID, &x.Project, &x.Service, &x.Signal, &x.Keyword, &x.Threshold, &x.Minutes, &x.Active, &x.Muted, &x.Changed, &x.Last, &x.Created); err != nil {
-			return nil, err
-		}
-		a = append(a, x)
+	list := make([]model.Alarm, 0, len(rows))
+	for _, x := range rows {
+		list = append(list, model.Alarm{ID: x.ID, Project: x.Project, Service: x.Service, Signal: x.Indicator, Keyword: x.Keyword, Threshold: x.Threshold, Minutes: x.MinutesWindow, Active: x.Active, Muted: x.Muted, Changed: x.Changed, Created: x.Created, Last: x.ObservedValue})
 	}
-	return a, rows.Err()
+	return list, nil
 }
+
 func (st *Store) AlarmValue(x model.Alarm, now int64) (sql.NullFloat64, error) {
 	scope := " FROM events WHERE project=? AND service=? AND at>=? AND at<?"
 	args := []any{x.Project, x.Service, now - int64(x.Minutes)*60000, now}
@@ -78,64 +91,51 @@ func (st *Store) AlarmValue(x model.Alarm, now int64) (sql.NullFloat64, error) {
 	case "zero":
 		selectSQL = "SELECT COUNT(*)" + scope + " AND kind='rag' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(extra,'$.Payload.Decision.Source')),'') <> 'bypass' AND (COALESCE(JSON_LENGTH(extra,'$.Payload.Candidates'),0)=0 OR JSON_TYPE(JSON_EXTRACT(extra,'$.Payload.Candidates'))='NULL')"
 	}
-	err := st.db.QueryRow(selectSQL, args...).Scan(&v)
+	err := st.db.Raw(selectSQL, args...).Row().Scan(&v)
 	return v, err
 }
 
 func (st *Store) SaveState(x model.Alarm, now int64, v sql.NullFloat64, active bool) error {
-	tx, err := st.db.Begin()
-	if err != nil {
-		return err
-	}
-	if active != x.Active {
-		state := "恢复"
-		if active {
-			state = "触发"
+
+	return st.db.Transaction(func(tx *gorm.DB) error {
+		if active != x.Active {
+			state := "恢复"
+			if active {
+				state = "触发"
+			}
+			x.Changed = now
+			h := alarmHistory{Project: x.Project, RuleID: x.ID, Service: x.Service, Indicator: x.Signal, Keyword: x.Keyword, State: state, Value: v.Float64, At: now}
+			if err := tx.Create(&h).Error; err != nil {
+				return err
+			}
 		}
-		x.Changed = now
-		_, err = tx.Exec("INSERT INTO alarm_history(project,rule_id,service,indicator,keyword,state,value,at) VALUES(?,?,?,?,?,?,?,?)", x.Project, x.ID, x.Service, x.Signal, x.Keyword, state, v, now)
-	}
-	if err == nil {
-		_, err = tx.Exec("UPDATE alarm_rules SET active=?,changed=?,observed_value=? WHERE id=?", active, x.Changed, v, x.ID)
-	}
-	if err != nil {
-		tx.Rollback()
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	return nil
+		// Include false and NULL when an alarm recovers or has no observations.
+		return tx.Model(&alarmRule{}).Where("id = ? AND project = ?", x.ID, x.Project).Updates(map[string]any{
+			"active": active, "changed": x.Changed, "observed_value": v,
+		}).Error
+	})
 }
 func (st *Store) CreateAlarm(p string, x model.Alarm, since int64) error {
-	_, err := st.db.Exec("INSERT INTO alarm_rules(project,service,indicator,keyword,threshold,minutes_window,created) VALUES(?,?,?,?,?,?,?)", p, x.Service, x.Signal, x.Keyword, x.Threshold, x.Minutes, since)
-	return err
+	return st.db.Create(&alarmRule{Project: p, Service: x.Service, Indicator: x.Signal, Keyword: x.Keyword, Threshold: x.Threshold, MinutesWindow: x.Minutes, Created: since}).Error
 }
 func (st *Store) Mute(p string, id, until int64) error {
-	_, err := st.db.Exec("UPDATE alarm_rules SET muted=? WHERE id=? AND project=?", until, id, p)
-	return err
+	return st.db.Model(&alarmRule{}).Where("id = ? AND project = ?", id, p).Update("muted", until).Error
 }
 func (st *Store) DeleteAlarm(p string, id int64) error {
-	_, err := st.db.Exec("DELETE FROM alarm_rules WHERE id=? AND project=?", id, p)
-	return err
+	return st.db.Where("id = ? AND project = ?", id, p).Delete(&alarmRule{}).Error
 }
 func (st *Store) Alerts(p string) (any, error) {
 	list, err := st.AlarmList(p)
 	if err != nil {
 		return nil, model.Failure("read failed")
 	}
-	rows, err := st.db.Query("SELECT id,rule_id,service,indicator,keyword,state,value,at FROM alarm_history WHERE project=? ORDER BY id DESC LIMIT 100", p)
-	if err != nil {
+	var rows []alarmHistory
+	if err := st.db.Where("project = ?", p).Order("id DESC").Limit(100).Find(&rows).Error; err != nil {
 		return nil, model.Failure("history failed")
 	}
-	defer rows.Close()
-	history := []model.Transition{}
-	for rows.Next() {
-		var x model.Transition
-		if rows.Scan(&x.ID, &x.Rule, &x.Service, &x.Signal, &x.Keyword, &x.State, &x.Value, &x.At) != nil {
-			return nil, model.Failure("history failed")
-		}
-		history = append(history, x)
+	history := make([]model.Transition, 0, len(rows))
+	for _, h := range rows {
+		history = append(history, model.Transition{ID: h.ID, Rule: h.RuleID, At: h.At, Service: h.Service, Signal: h.Indicator, Keyword: h.Keyword, State: h.State, Value: h.Value})
 	}
 	return map[string]any{"rules": list, "history": history}, nil
 }

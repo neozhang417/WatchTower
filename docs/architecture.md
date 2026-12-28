@@ -14,12 +14,21 @@
 | `internal/service` | 批次校验、查询聚合、异常现场、告警、动态调试授权和诊断 |
 | `internal/model`、`internal/dto` | 领域数据和计算、请求及查询快照类型 |
 | `internal/repository` | 事件和告警存储接口、流式读取接口 |
-| `internal/repository/mysql` | 参数化 SQL、快照、分页、批次事务和查询缓存 |
+| `internal/repository/mysql` | GORM 模型、参数化 SQL、快照、分页、批次事务和查询缓存 |
 | `internal/infrastructure`、`internal/migrations` | 打开连接池和执行幂等升级 |
 | `internal/worker`、`internal/collector` | 定时调度、当前进程与 WSL 资源采集、日志解析 |
 | `tests` | 临时数据库集成测试、浏览器验证和负载测试 |
 
 HTTP 处理函数依赖服务，服务依赖仓储接口。业务代码不读取进程环境变量。配置、数据库、统计缓存、告警锁和临时规则按实例创建。测试夹具仅供串行的数据库用例共用，各用例会清理临时库。不要将这些共享表测试标为并行。
+
+### GORM 与 SQL 参数绑定
+
+服务使用 GORM v1.31.2 和 gorm.io/driver/mysql v1.6.0。启动入口将同一个 MySQL 连接池交给迁移与 GORM。沿用显式迁移，不启用 AutoMigrate。数据库模型放在 MySQL 仓储内，领域对象与 API 响应保持独立。
+
+- 规则、告警、告警历史、批次令牌及文件偏移使用 GORM 模型。告警恢复时用明确的更新字段写回 false、0 和 NULL。
+- 聚合、窗口函数、跨页快照和流式导出通过 GORM 的 Raw、Rows 等接口执行。批量写入只根据事件条数生成占位符，数据由驱动绑定。64 和 256 条的常用语句在连接池按需准备，执行前通过 StmtContext 绑定到当前 GORM 事务。进程退出时关闭这两个语句。
+- 普通条件用 `Where("project = ?", project)`。表名、字段名、运算符和排序方向由代码固定或从允许列表映射。不要将输入直接传给 Order、Select、Table、Joins 或 Expr。高级检索先解析有限语法，再将 JSON 路径、正则和普通值单独绑定。参考 [GORM 官方安全指南](https://gorm.io/docs/security.html)。
+- 驱动关闭多语句与客户端参数插值。GORM 不输出带业务数据的 SQL。新增筛选项时同步覆盖引号、反斜杠、问号、中文、非法字段与排序方向，测试见 `server/tests/gorm_test.go`。
 
 ### 增加查询条件
 
@@ -31,7 +40,7 @@ HTTP 处理函数依赖服务，服务依赖仓储接口。业务代码不读取
 ### 增加事件或后台任务
 
 - 新事件同时核对 SDK 字段、脱敏、服务端白名单和存储映射。批次标识、事件、异常引用、可选文件偏移共用一次写事务。服务端去重窗口与 SDK 补传时限相互依赖。
-- 数据表变更需兼容存量数据。当前事件写入和读取依赖列序，改表前同步核对 `ingest.go`、`store.go`、迁移和测试数据生成器。
+- 数据表变更需兼容存量数据。当前批量写入显式指定列，事件读取依赖列序，改表前同步核对 `ingest.go`、`store.go`、迁移和测试数据生成器。
 - 周期任务在 `worker.Run` 注册，间隔从 config 读取。单次工作由服务或采集器执行。先完成当前轮再等待下一轮，同一任务不会重叠执行。
 
 ## 前端

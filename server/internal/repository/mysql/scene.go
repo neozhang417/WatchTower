@@ -37,7 +37,7 @@ type cursor struct{ *sql.Rows }
 
 func (c cursor) Event() (model.Row, error) { return ScanEvent(c.Rows) }
 func (st *Store) stream(ctx context.Context, query string, args ...any) (repository.Cursor, error) {
-	rows, err := st.db.QueryContext(ctx, query, args...)
+	rows, err := st.db.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}

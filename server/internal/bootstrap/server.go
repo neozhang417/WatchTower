@@ -24,7 +24,13 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
-	a := service.New(c, store.New(db, c))
+	orm, err := infrastructure.ORM(db)
+	if err != nil {
+		return err
+	}
+	repo := store.New(orm, c)
+	defer repo.Close()
+	a := service.New(c, repo)
 	s := http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", c.Port), Handler: router.New(c, a), ReadHeaderTimeout: c.HeaderTimeout, ReadTimeout: c.ReadTimeout}
 	ln, err := net.Listen("tcp", s.Addr)
 	if err != nil {

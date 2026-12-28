@@ -17,7 +17,7 @@ func (st *Store) Surrounding(ctx context.Context, q url.Values) (any, error) {
 	}
 	var at int64
 	var svc string
-	err = st.db.QueryRowContext(ctx, "SELECT at,service FROM events WHERE project=? AND id=? AND kind='log'", p, id).Scan(&at, &svc)
+	err = st.db.WithContext(ctx).Raw("SELECT at,service FROM events WHERE project=? AND id=? AND kind='log'", p, id).Row().Scan(&at, &svc)
 	if errors.Is(err, sql.ErrNoRows) || !st.cfg.Valid(p, svc) {
 		return nil, model.Missing("missing")
 	}
@@ -25,7 +25,7 @@ func (st *Store) Surrounding(ctx context.Context, q url.Values) (any, error) {
 		return nil, model.Failure("query failed")
 	}
 	const scope = "SELECT * FROM events WHERE project=? AND service=? AND kind='log' AND "
-	rows, err := st.db.QueryContext(ctx, "("+scope+"(at,id)<(?,?) ORDER BY at DESC,id DESC LIMIT 50) UNION ALL ("+scope+"(at,id)>=(?,?) ORDER BY at,id LIMIT 51) ORDER BY at,id", p, svc, at, id, p, svc, at, id)
+	rows, err := st.db.WithContext(ctx).Raw("("+scope+"(at,id)<(?,?) ORDER BY at DESC,id DESC LIMIT 50) UNION ALL ("+scope+"(at,id)>=(?,?) ORDER BY at,id LIMIT 51) ORDER BY at,id", p, svc, at, id, p, svc, at, id).Rows()
 	if err != nil {
 		return nil, model.Failure("query failed")
 	}

@@ -42,7 +42,7 @@ func (st *Store) Traces(ctx context.Context, q url.Values) (any, error) {
 			having += " AND MAX(" + businessSQL + "=?)"
 			args = append(args, b)
 		}
-		rows, err := st.db.QueryContext(ctx, "SELECT trace,MAX(at),MAX(failed OR level='ERROR'),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" GROUP BY trace"+having+" ORDER BY MAX(at) DESC, trace LIMIT 50", args...)
+		rows, err := st.db.WithContext(ctx).Raw("SELECT trace,MAX(at),MAX(failed OR level='ERROR'),"+degradedSQL+","+businessErrorSQL+" FROM events WHERE "+where+" GROUP BY trace"+having+" ORDER BY MAX(at) DESC, trace LIMIT 50", args...).Rows()
 		if err != nil {
 			return nil, model.Failure("trace list failed")
 		}
@@ -65,7 +65,7 @@ func (st *Store) Traces(ctx context.Context, q url.Values) (any, error) {
 		}
 		return list, nil
 	}
-	rows, err := st.db.QueryContext(ctx, "SELECT * FROM events WHERE "+where+" AND trace=? AND CAST(trace AS BINARY)=CAST(? AS BINARY) ORDER BY at,id LIMIT ?", append(args, trace, trace, st.cfg.TraceRows+1)...)
+	rows, err := st.db.WithContext(ctx).Raw("SELECT * FROM events WHERE "+where+" AND trace=? AND CAST(trace AS BINARY)=CAST(? AS BINARY) ORDER BY at,id LIMIT ?", append(args, trace, trace, st.cfg.TraceRows+1)...).Rows()
 	if err != nil {
 		return nil, model.Failure("trace failed")
 	}

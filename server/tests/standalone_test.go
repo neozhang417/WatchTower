@@ -41,14 +41,18 @@ func isolatedStore(t *testing.T) {
 	cfg.Passwd = pass
 	cfg.Net = "tcp"
 	cfg.Addr = addr
-	cfg.InterpolateParams = true
 	cfg.Timeout = 3 * time.Second
 	db, err = infrastructure.Connect(cfg, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	configure(config.Defaults())
 	t.Cleanup(func() { db.Close() })
+	orm, err = infrastructure.ORM(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configure(config.Defaults())
+	t.Cleanup(func() { repo.Close() })
 	for _, table := range []string{"incident_refs", "events", "batches", "rules", "alarm_rules", "alarm_history"} {
 		if _, err := db.Exec("TRUNCATE TABLE watchtower_test." + table); err != nil {
 			t.Fatal(err)

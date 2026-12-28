@@ -2,7 +2,7 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
+	"gorm.io/gorm"
 	"maps"
 	"net/url"
 	"sync"
@@ -10,14 +10,14 @@ import (
 )
 
 // Bound the number of groups even when clients supply arbitrary function names.
-func summarize(ctx context.Context, tx *sql.Tx, where string, args []any, lo, hi, step int64) (dto.LogSummary, error) {
+func summarize(ctx context.Context, tx *gorm.DB, where string, args []any, lo, hi, step int64) (dto.LogSummary, error) {
 	s := dto.LogSummary{Levels: map[string]int{}, Methods: map[string]int{}}
 	for at := lo; at < hi; at += step {
 		s.Timeline = append(s.Timeline, dto.LogBin{At: at})
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT (at-?) DIV ? AS bucket, level,
+	rows, err := tx.WithContext(ctx).Raw(`SELECT (at-?) DIV ? AS bucket, level,
  CASE WHEN func IN ('BM25.Retrieve','Milvus.RetrieveByUser','Milvus.Retrieve','RRF.Retrieve') THEN func ELSE '' END AS method,
- COUNT(*) FROM events WHERE `+where+" GROUP BY bucket,level,method", append([]any{lo, step}, args...)...)
+ COUNT(*) FROM events WHERE `+where+" GROUP BY bucket,level,method", append([]any{lo, step}, args...)...).Rows()
 	if err != nil {
 		return s, err
 	}
@@ -76,7 +76,7 @@ func (summaries *summaryCache) newKey(params url.Values) summaryKey {
 	return summaryKey{generation: generation, query: params.Encode()}
 }
 
-func (summaries *summaryCache) read(key summaryKey, ctx context.Context, tx *sql.Tx, where string, args []any, lo, hi, step int64) (dto.LogSummary, error) {
+func (summaries *summaryCache) read(key summaryKey, ctx context.Context, tx *gorm.DB, where string, args []any, lo, hi, step int64) (dto.LogSummary, error) {
 	summaries.Lock()
 	s, found := summaries.data[key]
 	summaries.Unlock()

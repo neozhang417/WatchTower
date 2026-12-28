@@ -9,6 +9,7 @@ import (
 
 var tokenRE = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|[\pL_][\pL_0-9.\[\]]*|-?[0-9]+(?:\.[0-9]+)?|>=|<=|!=|[=<>~(),])`)
 var payloadField = regexp.MustCompile(`^payload(\.[\pL_][\pL_0-9]*(\[[0-9]+\])*)+$`)
+var numericLiteral = regexp.MustCompile("^[-]?[0-9]+([.][0-9]+)?$")
 var badExpr = errors.New("invalid filter")
 
 type parser struct {
@@ -17,6 +18,8 @@ type parser struct {
 	bad    bool
 }
 
+// Expression emits only fixed syntax and allowlisted fields/operators.
+// All literals and JSON paths travel separately as bound parameters.
 func Expression(raw string) (string, []any, error) {
 	var p parser
 	if len(raw) > 2048 {
@@ -128,7 +131,7 @@ func (p *parser) term() string {
 	case "=", "!=":
 	case "<", ">", "<=", ">=":
 		n, err := strconv.ParseFloat(v, 64)
-		if err != nil || !regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`).MatchString(v) {
+		if err != nil || !numericLiteral.MatchString(v) {
 			p.bad = true
 		}
 		p.args = append(p.args, n)
